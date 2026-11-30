@@ -5,6 +5,7 @@
 #   scripts/loom-service.sh start [-- extra args for `loom serve`]
 #   scripts/loom-service.sh stop
 #   scripts/loom-service.sh status
+#   scripts/loom-service.sh cleanup [--apply] [--event-days 7]
 #   scripts/loom-service.sh restart [-- extra args for `loom serve`]
 #
 # Overrides (env):
@@ -219,13 +220,20 @@ case "$cmd" in
     start)   prepare_config "$@"; cmd_start "$@" ;;
     stop)    cmd_stop ;;
     status)  cmd_status ;;
+    cleanup)
+        if [[ -x "$ROOT/.venv/bin/python" ]]; then
+            "$ROOT/.venv/bin/python" -m loom.service.maintenance --data-dir "$DATA_DIR" "$@"
+        else
+            uv run python -m loom.service.maintenance --data-dir "$DATA_DIR" "$@"
+        fi
+        ;;
     restart)
         prepare_config "$@"
         cmd_stop
         cmd_start "$@"
         ;;
     *)
-        echo "usage: $0 {start|stop|status|restart} [-- extra 'loom serve' args]" >&2
+        echo "usage: $0 {start|stop|status|restart|cleanup} [-- extra 'loom serve' args]" >&2
         exit 2
         ;;
 esac

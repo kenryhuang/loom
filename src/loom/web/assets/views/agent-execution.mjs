@@ -2,7 +2,7 @@ import {element} from '../markdown.mjs';
 import {panel,badge,number,table} from './dashboard.mjs';
 import {roadmapDisclosure} from './agent-roadmap.mjs';
 
-const states={pending:'Waiting for scheduling',dispatched:'Waiting for an execution slot',running:'Running',succeeded:'Accepted',incomplete:'Incomplete',failed:'Failed',blocked:'Needs attention',cancelled:'Cancelled',
+const states={pending:'Waiting for scheduling',dispatched:'Waiting for an execution slot',running:'Running',succeeded:'Accepted',incomplete:'Incomplete',failed:'Failed',blocked:'Needs attention',cancelled:'Cancelled',skipped:'Skipped',
   completed:'Completed',deferred:'Waiting to resume',paused:'Paused',pausing:'Pausing',resuming:'Resuming',finished:'Finished'};
 const phases={snapshot:'Preparing snapshot',factual_analysis:'Factual analysis',deep_eval:'Deep Eval',feedback:'Analysis complete'};
 const label=s=>states[s] || s || '—';
@@ -57,6 +57,15 @@ function blockerDetails(root,items,d,view) {
   }
 }
 
+export function appendSkip(root,d,w,view) {
+  if(d.planning_engine!==2 || w.superseded_contract || !['blocked','failed','dispatched'].includes(w.state))return;
+  const skip=button('Skip',()=>view.act(()=>view.api.post(d.id,`work-packages/${encodeURIComponent(w.id)}/skip`,{
+    command_id:globalThis.crypto.randomUUID(),expected_revision:d.revision
+  })));
+  skip.title='Skip this attempt and reconsider unfinished acceptance goals in the next plan';
+  root.append(skip);
+}
+
 export function renderExecution(root,d,view) {
   const execution=d.execution || {},policy=execution.policy || d.role.scheduling_policy || {},scheduler=execution.scheduler || {},lp=execution.learning_policy || d.role.learning_policy || {};
   const works=[...d.work_packages].sort(newest),cycles=[...d.learning].sort(cycleNewest),blockers=execution.blockers || [];
@@ -64,13 +73,14 @@ export function renderExecution(root,d,view) {
   workPanel.firstChild.append(button('Scheduling settings',()=>view.createForm(d,'scheduling')));
   workPanel.append(element('p','muted small',`${policy.enabled?`Scheduled queue checks · every ${policy.tick_seconds}s`:'Manual scheduling'} · up to 1 hour per run${policy.enabled?' · next check '+time(execution.next_tick_at):''}`));
   const currentWork=new Set(works.filter(w=>['running','dispatched'].includes(w.state)).map(w=>w.id));
-  if(!currentWork.size){const head=works.find(w=>w.id===scheduler.work_package_id && !['succeeded','cancelled'].includes(w.state)) || works.find(w=>w.state==='blocked');if(head)currentWork.add(head.id);}
+  if(!currentWork.size){const head=works.find(w=>w.id===scheduler.work_package_id && !['succeeded','cancelled','skipped'].includes(w.state)) || works.find(w=>w.state==='blocked');if(head)currentWork.add(head.id);}
   if(scheduler.manual_required)workPanel.append(element('p','agent-schedule-warning',`Manual intervention required: ${(scheduler.reason || 'See current task details').split(/[；;]/)[0]}`));
   else if(['checking','planning'].includes(scheduler.state))workPanel.append(element('p','muted',scheduler.state==='planning'?'Planning the next round of tasks.':'Checking the execution queue.'));
   queueSections(workPanel,d,view,'execution-queue',works,currentWork,['Task / time','Status / progress','Result / details','Linked records'],w=>{
     const task=cell(),state=cell(),result=cell(),refs=records(w),live=(execution.runtime || []).find(r=>r.work_package_id===w.id);
     task.append(compact(w.objective),element('span','muted small',time(stamp(w))));
     state.append(badge(label(w.state),w.state));
+    appendSkip(state,d,w,view);
     if(live)state.append(element('span','muted small',`${live.steps || 0} steps · ${Math.floor(live.active_seconds || 0)}s`));
     const issues=blockers.filter(b=>b.scope_id===w.id || b.scope_id===w.goal_id);
     const reason=w.state==='succeeded'?'Acceptance passed':(w.recovery?.exhausted || w.blocker?.code==='RECOVERY_EXHAUSTED'?'Suspended; waiting for manual recovery':w.blocked_reason) || issues[0]?.reason;

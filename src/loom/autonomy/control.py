@@ -31,6 +31,9 @@ def drain(service, store, aid):
                     if goal
                     else (agent["state"] == "enabled" if kind == "resume" else agent["state"] in {"paused", "archived"})
                 )
+                if kind == "stop_run" and link["work_package_id"]:
+                    work = store.get(db, "agent_work_packages", link["work_package_id"], aid)
+                    valid = valid or work["state"] == "skipped"
                 if not valid:
                     db.execute("UPDATE agent_outbox SET state='superseded' WHERE id=?", (row["id"],))
                     continue
@@ -57,6 +60,7 @@ def drain(service, store, aid):
                 if kind == "stop_run" and link["work_package_id"]:
                     work = store.get(db, "agent_work_packages", link["work_package_id"], aid)
                     if not work.get("run_ids"):
-                        work["state"] = "cancelled"
-                        store.put(db, "agent_work_packages", work)
+                        if work["state"] != "skipped":
+                            work["state"] = "cancelled"
+                            store.put(db, "agent_work_packages", work)
                         db.execute("UPDATE agent_sessions SET work_package_id=NULL WHERE session_id=?", (sid,))

@@ -62,6 +62,8 @@ def evidence(store, db, aid, goals):
             "ORDER BY seq DESC LIMIT 12",
             (sid, cursor, rid),
         ).fetchall()
+        passed = recorded_verdict(db, work)
+        final_report = None
         outputs = []
         for event_row in reversed(events):
             event = json.loads(event_row[0])
@@ -74,6 +76,15 @@ def evidence(store, db, aid, goals):
                     payload = json.loads(store.sessions.artifacts.read(ref["sha256"]))
                 except (OSError, ValueError, ServiceError):
                     continue
+            if (passed and payload.get("tool_id") == "finish"
+                    and event["seq"] >= work["acceptance_result"]["gate_seq"]):
+                output = payload.get("output")
+                value = output.get("value") if isinstance(output, dict) else None
+                if isinstance(value, dict) and value.get("completed") is True and isinstance(value.get("report"), str):
+                    report = value["report"]
+                    truncated = len(report) > 16000
+                    final_report = dict(seq=event["seq"], truncated=truncated,
+                                        text=report[:4000] + "\n[…]\n" + report[-12000:] if truncated else report)
             outputs.append(dict(seq=event["seq"], excerpt=json.dumps(payload, ensure_ascii=False)[:1800]))
         if outputs:
             rows.append(
@@ -86,7 +97,8 @@ def evidence(store, db, aid, goals):
                     session_id=sid,
                     event_cursor=cursor,
                     acceptance=work["acceptance"],
-                    passed=recorded_verdict(db, work),
+                    passed=passed,
+                    **({"final_report": final_report} if final_report else {}),
                     verified_criteria=work.get("acceptance_result", {}).get("criteria", []),
                     acceptance_criteria=work.get("acceptance_criteria", []),
                     outcome=work["outcome"],

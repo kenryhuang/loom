@@ -60,6 +60,12 @@ function planningStatus(run,state) {
   return 'No active planning';
 }
 const phaseNames={stage_running:'Stage running',stage_review:'Stage review',plan_next_stage:'Plan next stage'};
+function nextStageHold(phase,state,active) {
+  if(phase!=='plan_next_stage' || active)return null;
+  if(state?.state==='awaiting_input')return 'Waiting for your answer';
+  if(state?.state==='waiting' && state.next_review_at && !state.blocker)return 'Waiting for scheduled review';
+  return null;
+}
 function runPhase(run) {
   return run?.phase || (run?.kind==='stage_review' || run?.outcome?.action==='review_stage' ? 'stage_review'
     : run?.kind==='work_plan' ? 'stage_running' : 'plan_next_stage');
@@ -88,7 +94,8 @@ export function planningActivity(root,d,objective,state,view,phase,historicalSta
     && (!run.stage_id || run.stage_id===state?.stage_id)
     && !(phase==='plan_next_stage' && run.outcome?.stage_id && run.outcome.stage_id===state?.stage_id
       && ['propose_stage','revise_stage'].includes(run.outcome.action)));
-  const box=roadmapDisclosure(view,root,d,`planning-activity:${objective.id}:${historicalStage?.id || phase}`,historicalStage?`Planning · ${historicalStage.title}`:phase==='stage_running'?'Planning':`Planning · ${phaseNames[phase]}`,!!historicalStage || phase!=='stage_running' || state?.state==='awaiting_input');
+  const hold=historicalStage?null:nextStageHold(phase,state,active);
+  const box=roadmapDisclosure(view,root,d,`planning-activity:${objective.id}:${historicalStage?.id || phase}`,historicalStage?`Planning · ${historicalStage.title}`:phase==='stage_running'?'Planning':hold || `Planning · ${phaseNames[phase]}`,!!historicalStage || phase!=='stage_running' || state?.state==='awaiting_input');
   box.classList.add('agent-plan-activity','dashboard-wide');box.dataset.planningObjective=objective.id;box.dataset.planningPhase=phase;
   const summary=box.querySelector('summary');
   let statusText=planningStatus(latest,state);
@@ -97,11 +104,13 @@ export function planningActivity(root,d,objective,state,view,phase,historicalSta
   else if(!active && latest?.state==='planning')statusText='No active planning · unfinished record';
   else if(!latest && statusText==='No active planning')statusText=`${phaseNames[phase]} queued`;
   const status=element('span','agent-plan-status',statusText);
-  status.setAttribute('role','status');summary.append(status);
+  status.setAttribute('role','status');
+  if(!hold)summary.append(status);
   if(d.role.long_term_objectives.length>1)summary.append(element('span','agent-plan-objective',objective.desired_outcome));
   if(historicalStage)box.dataset.planningStage=historicalStage.id;
   else {
-    box.append(element('h4','',phaseNames[phase]));
+    box.append(element('h4','',hold || phaseNames[phase]));
+    if(hold && state.state==='waiting')box.append(element('p','agent-plan-next-check',`Next check: ${time(state.next_review_at,d.role.timezone)}`));
     answerControls(box,d,objective,state,view);
   }
   if(historicalStage && (!history || history.loading || history.error)) {
@@ -122,7 +131,7 @@ export function planningActivity(root,d,objective,state,view,phase,historicalSta
     : phase==='stage_running' ? 'Select a completed stage to inspect its planning history.'
     : `${phaseNames[phase]} has no current run. Select a completed stage to inspect its planning history.`;
   box.append(element('p','agent-plan-explanation muted small',explanation));
-  if(waiting && (state?.next_review_at || latest.outcome.next_review_at))
+  if(waiting && !hold && (state?.next_review_at || latest.outcome.next_review_at))
     box.append(element('p','agent-plan-next-check',`Next check: ${time(state?.next_review_at || latest.outcome.next_review_at,d.role.timezone)}`));
   const labels={requesting:'Waiting for the planning model',proposed:'Response received · validating the plan',
     rejected:'Response rejected',retrying:'Retrying with correction feedback',fallback:'Retrying with a compatible response format',
@@ -206,7 +215,7 @@ export function planningActivity(root,d,objective,state,view,phase,historicalSta
     parent.append(record);
   };
   if(latest)renderRun(box,latest,active?'Current run':'Latest record');
-  else if(!historicalStage && phase!=='stage_running')box.append(element('p','muted',`${phaseNames[phase]} is queued. No published result yet.`));
+  else if(!historicalStage && !hold && phase!=='stage_running')box.append(element('p','muted',`${phaseNames[phase]} is queued. No published result yet.`));
   if(historicalStage)for(const run of runs) {
     const item=roadmapDisclosure(view,box,d,`planning-run:${run.id}`,`${title(run)} · ${outcomes[run.state] || run.state} · ${time(run.created_at,d.role.timezone)}`);
     renderRun(item,run,'Historical run');
@@ -326,9 +335,10 @@ export function renderRoadmaps(root,d,view) {
       ? 'Planning needs correction' : name(state?.state);
     const runs=(d.planning_activity || []).filter(run=>run.objective_id===objective.id);
     const phase=deliveryPhase(d,state,current,runs);
+    const hold=nextStageHold(phase,state,runs.some(run=>run.is_current ?? run.state==='planning'));
     const block=panel(root,'Delivery roadmap',true);block.classList.add('agent-roadmap');block.dataset.objectiveId=objective.id || '';
     block.dataset.deliveryPhase=phase;
-    const header=block.querySelector('header');header.append(badge(phaseNames[phase],phase));header.append(badge(enabled?statusName:'Auto-progress not enabled',state?.state));
+    const header=block.querySelector('header');if(!hold)header.append(badge(phaseNames[phase],phase));header.append(badge(enabled?statusName:'Auto-progress not enabled',state?.state));
     if(roadmap?.revision || roadmap?.created_at) header.append(element('small','muted',`${roadmap.revision?'route v'+roadmap.revision:''}${roadmap.created_at?' · '+time(roadmap.created_at):''}`));
     block.append(element('h4','agent-roadmap-vision',objective.desired_outcome));
     if(roadmap?.baseline) block.append(element('p','agent-roadmap-baseline',`Current baseline · ${roadmap.baseline}`));
@@ -380,9 +390,9 @@ export function renderRoadmaps(root,d,view) {
         const step=element('li','agent-roadmap-step agent-roadmap-transition');
         const isCurrent=node.id===current?.id && phase===transition;
         const completed=transition==='stage_review' && node.stage.state==='completed';
-        step.dataset.phase=transition;step.dataset.state=isCurrent?'active':completed?'completed':'pending';
+        step.dataset.phase=transition;step.dataset.state=isCurrent?(hold?state.state:'active'):completed?'completed':'pending';
         if(isCurrent)step.setAttribute('aria-current','step');
-        step.append(element('strong','',phaseNames[transition]),element('span','muted small',isCurrent?'Current phase':completed?'Completed':'Next'));
+        step.append(element('strong','',isCurrent && hold?hold:phaseNames[transition]),element('span','muted small',isCurrent && hold?(state.state==='waiting'?time(state.next_review_at,d.role.timezone):'Choose how to proceed'):isCurrent?'Current phase':completed?'Completed':'Next'));
         rail.append(step);
       }
     });

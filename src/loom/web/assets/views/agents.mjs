@@ -6,12 +6,12 @@ import {panel, cards, table, badge, number, seconds, disclosure} from './dashboa
 import {agentResourceChoices} from './agent-resources.mjs';
 import {selectedTools} from './external-tools.mjs';
 import {editableStage, renderRoadmaps, roadmapDisclosure, planningActivity} from './agent-roadmap.mjs';
-import {renderExecution} from './agent-execution.mjs';
+import {renderExecution,appendSkip} from './agent-execution.mjs';
 import {AgentConfigurationEditor, configurationTitles, configuredRole} from './agent-configuration.mjs';
 
 const status = {draft:'Disabled', enabled:'Enabled', paused:'Paused', archived:'Archived', idle:'Idle', waiting:'Waiting',
   working:'Working', planning:'Planning', degraded:'Needs attention', pending:'Pending', running:'Running', completed:'Completed',
-  incomplete:'Incomplete (left queue)',failed:'Failed', blocked:'Blocked', deferred:'Deferred', cancelled:'Cancelled', queued:'Queued', active:'Active', succeeded:'Accepted',
+  incomplete:'Incomplete (left queue)',failed:'Failed', blocked:'Blocked', deferred:'Deferred', cancelled:'Cancelled',skipped:'Skipped', queued:'Queued', active:'Active', succeeded:'Accepted',
   dispatched:'Dispatched', full:'Full', partial:'Partial', none:'None', not_applicable:'No analyzable evidence'};
 const label = value => status[value] || value || '—';
 const tabs = ['Overview','Goals','Work','Profile','Knowledge','Learning'];
@@ -461,8 +461,10 @@ export class AgentsView {
       if(w.reason) name.append(element('p','muted',`Goal contribution: ${w.reason}`));
       if(w.blocked_reason && !['succeeded','completed'].includes(w.state)) name.append(element('p','notice',w.blocked_reason));
       const state=badge(w.superseded_contract?'Superseded contract · '+label(w.state):label(w.state),w.state);
-      const stateCell=w.session_id ? link('',`#/sessions/${encodeURIComponent(w.session_id)}`) : state;
-      if(w.session_id)stateCell.append(state);
+      const stateCell=element('div','agent-queue-cell');
+      if(w.session_id){const session=link('',`#/sessions/${encodeURIComponent(w.session_id)}`);session.append(state);stateCell.append(session);}
+      else stateCell.append(state);
+      appendSkip(stateCell,d,w,this);
       const duration=w.execution_seconds == null ? '—' : seconds(w.execution_seconds * 1000);
       return [name,stateCell,duration,number(w.actual_tokens)];
     }));

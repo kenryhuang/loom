@@ -11,6 +11,63 @@ from loom.autonomy.store import digest
 from loom.service.contracts import ServiceError, text
 
 
+def skip_work(facade, aid, wid, body):
+    """Retire a blocked attempt without accepting its unfinished obligations."""
+    from loom.autonomy.control import drain, enqueue
+
+    strict(body, {"command_id", "expected_revision"})
+    store = facade.store
+    request = dict(agent_id=aid, work_package_id=wid, type="skip", **body)
+    with facade.service.lock, store.sessions.transaction() as db:
+        replay = store.replay(db, body.get("command_id"), request)
+        if replay:
+            return replay
+        agent = store.get(db, "agents", aid)
+        store.expect(agent, body.get("expected_revision"))
+        work = store.get(db, "agent_work_packages", wid, aid)
+        if agent.get("planning_engine") != 2 or work.get("superseded_contract") or work["state"] not in {"blocked", "failed", "dispatched"}:
+            raise ServiceError("Only blocked execution work can be skipped", 409)
+        objective = next(o for o in agent["role"]["long_term_objectives"] if o["id"] == work["objective_id"])
+        state = planning_state(store, db, agent, objective)
+        stage = store.get(db, "agent_stages", state["stage_id"], aid) if state.get("stage_id") else None
+        if not stage or stage["state"] in TERMINAL or stage.get("plan_id") != work.get("plan_id"):
+            raise ServiceError("Only work in the current unfinished plan can be skipped", 409)
+        if work.get("session_id"):
+            link = db.execute("SELECT work_package_id,taken_over FROM agent_sessions WHERE session_id=? AND agent_id=?",
+                              (work["session_id"], aid)).fetchone()
+            if link and (link["taken_over"] or link["work_package_id"] not in {None, wid}):
+                raise ServiceError("Session was taken over or is used by another task", 409)
+            session = store.sessions._load(db, work["session_id"])
+            if work["session_id"] in facade.service.active or session["task"]["state"] in {"running", "queued", "pausing"}:
+                raise ServiceError("Wait for execution to stop before skipping", 409)
+            if session.get("workspace_blocked") or db.execute(
+                "SELECT 1 FROM operations WHERE session_id=? AND json_extract(body,'$.status')='started' "
+                "AND json_extract(body,'$.effect_kind')='side_effecting'", (work["session_id"],)).fetchone():
+                raise ServiceError("Reconcile unknown execution results before skipping", 409)
+            enqueue(db, aid, body["command_id"], work["session_id"], "stop_run", work["goal_id"])
+        elif work["state"] == "dispatched":
+            raise ServiceError("Only blocked execution work can be skipped", 409)
+        carry = dict(type="skip_work", producer="human", work_package_id=wid,
+                     objective=work["objective"], acceptance=deepcopy(work.get("acceptance_criteria", [])),
+                     verification=deepcopy(work.get("verification_plan", {})),
+                     blocker=deepcopy(work.get("blocker")), reason=work.get("blocked_reason"),
+                     instruction="Reconsider how to meet these unfinished acceptance goals in the next plan; skipping is not acceptance.")
+        state["answers"].append(carry)
+        state.update(revision_requested=True, state="ready", last_input=None, next_review_at="", blocker=None,
+                     question=None, revision=state["revision"] + 1, no_progress=0)
+        work.update(state="skipped", skipped_at=store.now(), skip_context=carry, blocker=None, blocked_reason=None)
+        store.put(db, "agent_work_packages", work)
+        db.execute("UPDATE agent_outbox SET state='superseded' WHERE id=?", (wid,))
+        store.put(db, "agent_objective_planning", state)
+        agent.update(revision=agent["revision"] + 1, generation=agent["generation"] + 1, planner_lease=None)
+        wake(store, agent)
+        store.put(db, "agents", agent)
+        store.event(db, aid, "work.skipped", carry)
+        result = store.receipt(db, body["command_id"], request, work)
+    drain(facade.service, store, aid)
+    return result
+
+
 def retry_goal(facade, aid, gid, body):
     strict(body, {"command_id", "expected_revision", "change", "change_kind"})
     if body.get("change_kind") not in {"input", "method", "environment"}:

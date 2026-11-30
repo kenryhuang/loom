@@ -7,6 +7,7 @@ from loom.autonomy.budget import BudgetLedger, BudgetProvider
 from loom.autonomy.plan_compiler import compile_plan, schema
 from loom.autonomy.plan_evidence import PROTOCOL_VERSION
 from loom.autonomy.planning_stream import planning_response
+from loom.autonomy.stage_planner import normalize_stage_decision
 from loom.core import thaw_json
 from loom.llm.api import LlmMessage
 from loom.llm.structured import ProtocolError, StructuredProtocol, UnsupportedFormat, output_mode, protocol_provider, request_structured, unsupported_format
@@ -17,10 +18,20 @@ from loom.tasks.runner import _create_provider
 PROMPT = """Plan one small complete stage toward the supplied objective, or review the current stage.
 Return the response contract only. Stage -> Goals -> sequential Work Packages is the only execution hierarchy.
 No baseline is required to PLAN a discovery stage. Start with kind=discovery when important facts are unknown;
-otherwise propose a concrete delivery stage. Future stages are directions only. Never invent implementation evidence.
+otherwise propose a concrete delivery stage. Place future stages in the top-level future array alongside stage.
+They are directions only. Never invent implementation evidence.
 source_refs must copy exact IDs from evidence[].id. File paths, source route IDs, field names such as workspace_snapshot,
 and criterion IDs are NOT citation IDs. Use [] when no registered evidence applies; discovery needs no prior delivery.
 workspace_observation, source_status and reported_observation are planning references only, never proof of completion.
+Read the accepted delivery's evidence[].final_report.text before deciding the next stage. Use its dispositions,
+scope, sources and reopening conditions. If all directions are on hold and their triggers are unmet, return wait
+with those triggers and the delivery citation. If a direction is ready under the agreed objective, plan it.
+When project facts are missing, use a bounded read-only discovery to read the relevant workspace documents.
+Do not ask a person to look up, paste, confirm or save a report that the agent can read. Ask for a directional
+choice only when priorities or tradeoffs remain open; offer concrete alternatives grounded in the available facts.
+At a scheduled review, consider previous_review and the latest human guidance. If progress depends on the user's
+product priority and they have asked to choose the next direction, use request_input with actionable alternatives
+and their tradeoffs, including continuing to wait. Keep waiting when the only trigger is genuinely external.
 For completed reviews, copy criterion_id/criterion_revision and eligible source_refs from acceptance_support.
 An empty acceptance_support source_refs list means that criterion is not proven; do not invent receipts.
 Each work package includes environment (inspect or workspace), execution_tools, and a complete verification plan.
@@ -40,6 +51,14 @@ surface the conflict with request_input instead of publishing contradictory work
 Workspace permissions are authoritative. A copy or a prompt is not a security sandbox. If explicit required commands
 cannot run in the allowed environment, preserve the requirement and use request_input with the exact missing condition.
 Explicit commands, screenshots and external outcomes must retain concrete matching checks, not semantic substitutes.
+For a revision, required_verification[].criterion lists unproven committed checks. Carry every check into the
+new work packages with its original verifier, check and required_tools. Do not replace a command with a different
+command, even if both are intended to support the same business goal. Add supplemental checks separately.
+Artifact contains lists and tool_call min_calls may be strengthened, never weakened; artifact paths must stay the same.
+A clean-working-tree requirement is not equivalent to unchanged-from-baseline: pre-existing changes can make the
+former fail while the latter passes. Do not silently substitute these checks or commit/discard existing changes to
+make a check pass. If a committed check conflicts with the observed workspace or human guidance, return request_input
+with the exact conflicting criterion and the needed decision, or wait for a concrete external condition.
 Verification scope contains only concrete workspace-relative file/directory paths (e.g. ["src/widget.ts", "tests/widget.test.ts"]).
 Never put prose, acceptance topics, comma-separated lists, command descriptions or "final report" in scope.
 Use [] when file dependencies cannot be named; preserve the full requirement in description and required_tools.
@@ -49,6 +68,9 @@ writing to a read-only source directory is not required. Use semantic checks for
 required observations. Do not mark anything passed yourself. Every inherited requirement is independently verified.
 Goal dependencies reference earlier Goal keys. Work packages execute sequentially within a Goal. Keep stages small;
 if implementation paths/commands cannot yet be determined, plan discovery first. Do not produce executable placeholders.
+Human skip_work entries in answers describe skipped attempts, their blockers and unfinished acceptance goals.
+In the next plan, explicitly reconsider how to meet those goals: retry with a viable method, restructure work,
+or explain what must be deferred and why. Skipping is never completion or permission to drop committed acceptance.
 For a current unfinished stage, propose_stage is a full revision; preserve all existing obligations and explain the change.
 Use review_stage completed only with complete recorded acceptance support; otherwise revise with propose_stage or request_input.
 wait means a concrete external condition or no valuable new work, never an invented permission requirement.
@@ -101,12 +123,14 @@ class PlanPlanner:
 
         callback = self.service.agent_plan_provider
         if callback:
-            value = validate(callback(agent, payload))
+            proposal, _ = normalize_stage_decision(callback(agent, payload))
+            value = validate(proposal)
         else:
             if not self.service.config_path:
                 raise ServiceError("Configure a planning model before planning a stage", 409)
             provider = _create_provider(load_task_config(self.service.config_path).unwrap(), model_name=agent["role"]["model"]).unwrap()
-            protocol = StructuredProtocol("agent_plan", PROTOCOL_VERSION, schema(envs, payload))
+            protocol = StructuredProtocol("agent_plan", PROTOCOL_VERSION, schema(envs, payload), normalize=normalize_stage_decision,
+                                          repair_missing_closer=True)
 
             async def send(body, _attempt, mode):
                 await self.record_protocol(agent, run_id, "requesting", dict(attempt=_attempt, mode=mode))

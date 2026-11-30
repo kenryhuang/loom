@@ -41,6 +41,7 @@ class StructuredProtocol:
     schema: dict
     normalize: Any = None
     max_response_chars: int = 1_000_000
+    repair_missing_closer: bool = False
 
     def __post_init__(self):
         Draft202012Validator.check_schema(self.schema)
@@ -58,7 +59,7 @@ class StructuredResult:
     mode: str
 
 
-def parse_response(response, max_chars=1_000_000):
+def parse_response(response, max_chars=1_000_000, *, repair_missing_closer=False):
     if response.finish_reason in {"length", "max_tokens"}:
         error = ProtocolError("truncated", [{"path": "/", "message": "Output was truncated; return a concise complete response"}])
         error.raw_response = response.content or ""
@@ -89,14 +90,32 @@ def parse_response(response, max_chars=1_000_000):
             raise ValueError("Non-finite JSON number")
         return parsed
 
+    def decode(text):
+        return json.loads(text, object_pairs_hook=pairs, parse_constant=constant, parse_float=number)
+
+    changes = [{"path": "/", "rule": "unwrap_json_fence"}] if match else []
     try:
-        value = json.loads(raw, object_pairs_hook=pairs, parse_constant=constant, parse_float=number)
+        try:
+            value = decode(raw)
+        except json.JSONDecodeError as syntax:
+            # A closing parent delimiter arrived while its child was still open.
+            # Never complete an unfinished response at EOF or invent field values.
+            closer = {"}": "]", "]": "}"}.get(raw[syntax.pos:syntax.pos + 1])
+            if not (repair_missing_closer and closer and syntax.msg == "Expecting ',' delimiter"):
+                raise
+            try:
+                value = decode(raw[:syntax.pos] + closer + raw[syntax.pos:])
+            except (ValueError, RecursionError):
+                raise syntax from None
+            changes.append({"path": "/", "rule": "insert_missing_closer", "position": syntax.pos, "delimiter": closer})
     except (ValueError, RecursionError) as exc:
         if isinstance(exc, json.JSONDecodeError):
             reason = f"{exc.msg} at line {exc.lineno} column {exc.colno} (char {exc.pos})"
         else:
             reason = str(exc)
         error = ProtocolError("invalid_json", [{"path": "/", "message": "Response is not valid JSON: " + reason}])
+        if isinstance(exc, json.JSONDecodeError):
+            error.syntax_context = {"before": raw[max(0, exc.pos - 320):exc.pos], "after": raw[exc.pos:exc.pos + 320]}
         error.raw_response = response.content or ""
         raise error from exc
     pending = [(value, 0)]
@@ -108,7 +127,7 @@ def parse_response(response, max_chars=1_000_000):
             pending.extend((v, depth + 1) for v in node.values())
         elif isinstance(node, list):
             pending.extend((v, depth + 1) for v in node)
-    return value, ([{"path": "/", "rule": "unwrap_json_fence"}] if match else [])
+    return value, changes
 
 
 def output_mode(provider):
@@ -125,8 +144,8 @@ def output_mode(provider):
     if host == "dashscope.aliyuncs.com" or host.endswith(".aliyuncs.com"):
         if provider.model.startswith(("qwen3.8-max", "qwen3.8-flash", "qwen3.7-max", "qwen3.7-plus", "qwen3.7-flash")):
             return "json_schema"
-        if provider.model.startswith("kimi-k3"):
-            return "json_object"  # Verified on dashscope: accepts response_format and streams valid JSON.
+        if provider.model.startswith(("kimi-k3", "deepseek-v4.1-flash")):
+            return "json_object"  # Negotiate JSON mode with the gateway; unsupported formats use the bounded fallback.
     return "text"
 
 
@@ -217,14 +236,15 @@ async def request_structured(*, protocol, payload, send, validate=lambda value: 
         try:
             wire_payload = request if mode == "json_schema" else {**request, "response_contract": {**protocol.identity, "schema": protocol.schema}}
             response = await send(wire_payload, attempts, mode)
-            proposal, changes = parse_response(response, protocol.max_response_chars)
+            proposal, changes = parse_response(response, protocol.max_response_chars, repair_missing_closer=protocol.repair_missing_closer)
             await emit("proposed", proposal=proposal)
             normalized = deepcopy(proposal)
             if protocol.normalize:
                 normalized, edits = protocol.normalize(normalized)
                 changes.extend(edits)
             if changes:
-                await emit("normalized", changes=changes)
+                raw = {"raw_response": response.content} if any(c.get("rule") == "insert_missing_closer" for c in changes) else {}
+                await emit("normalized", changes=changes, **raw)
             issues = schema_issues(validator, normalized)
             if issues:
                 # Pure business validators can supply a more actionable diagnosis
@@ -263,4 +283,9 @@ async def request_structured(*, protocol, payload, send, validate=lambda value: 
                 "validation_error": str(exc), "issues": exc.issues, "previous_proposal": proposal,
                 "instruction": "Return a corrected complete JSON response. Preserve every user requirement and all required criteria. "
                                "Do not weaken checks, fabricate evidence, or remove requirements to evade validation."}}
+            if getattr(exc, "syntax_context", None):
+                request["repair"]["error_context"] = exc.syntax_context
+                request["repair"]["instruction"] += (
+                    " The before/after excerpts meet at the first syntax error. Check enclosing arrays and objects."
+                    " Keep descriptions concise and return the entire corrected object.")
             await emit("retrying", code=exc.code)

@@ -335,6 +335,16 @@ def test_fit_payload_drops_oldest_evidence_rows_when_excerpts_are_not_enough():
     assert [r["id"] for r in fitted["evidence"]] == [r["id"] for r in rows[-4:]]
 
 
+def test_fit_payload_retains_latest_final_report_with_its_conclusion():
+    rows = _deliveries(20, blob="x" * 30000)
+    report = dict(seq=1940, text="Body " * 1000 + "All directions on hold until review.", truncated=False)
+    rows[2]["final_report"] = report
+    fitted = fit_payload(_payload(rows))
+    delivery = next(e for e in fitted["evidence"] if e["id"] == rows[2]["id"])
+    assert delivery["final_report"] == report
+    assert _size(fitted) <= INPUT_SOFT_LIMIT
+
+
 def test_fit_payload_pins_cited_evidence_and_refreshes_acceptance_support():
     definitions = criteria("stage", ["Tests pass"])
     cited = dict(id="delivery:work_old", kind="delivery", goal_id="goal", passed=True,

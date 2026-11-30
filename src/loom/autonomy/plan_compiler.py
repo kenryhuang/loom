@@ -91,6 +91,25 @@ def schema(envs, payload=None):
     return value
 
 
+def retains_evidence(old, new):
+    """Recognize mechanically provable strengthening of an evidence check.
+
+    Arbitrary commands/source/visual checks still require exact equality: the
+    compiler cannot infer that a different observation proves the same fact.
+    """
+    if old["verifier"] != new["verifier"] or not set(old.get("required_tools", [])) <= set(new.get("required_tools", [])):
+        return False
+    before, after = evidence_check(old), evidence_check(new)
+    if old["verifier"] == "tool_call":
+        minimum, proposed = before.pop("min_calls"), after.pop("min_calls")
+        return before == after and proposed >= minimum
+    if old["verifier"] == "artifact":
+        contains, proposed = set(before.pop("contains")), set(after.pop("contains"))
+        nonempty, proposed_nonempty = before.pop("nonempty"), after.pop("nonempty")
+        return before == after and contains <= proposed and (not nonempty or proposed_nonempty)
+    return before == after
+
+
 def validate_proposal(value, payload, envs):
     if isinstance(value, dict) and isinstance(value.get("source_refs"), list) and all(isinstance(r, str) for r in value["source_refs"]):
         validate_evidence_refs(value["source_refs"], {e["id"] for e in payload["evidence"]}, "/source_refs")
@@ -137,6 +156,7 @@ def validate_proposal(value, payload, envs):
             if work["verification"].get("unresolved_requirements"):
                 raise CompileError("Unresolved verification requirements must become a request_input or wait decision", path)
     proposed_checks = [c for g in value["stage"]["goals"] for w in g["work_packages"] for c in w["verification"]["criteria"]]
+    issues = []
     for requirement in payload.get("required_verification", []):
         old = requirement["criterion"]
         # A legacy completion/control prerequisite was never a valid evidence
@@ -145,10 +165,16 @@ def validate_proposal(value, payload, envs):
                 (env["assembly"].bindings.get(old["check"]["tool_id"])) is not None
                 and env["assembly"].bindings[old["check"]["tool_id"]].placement == "control" for env in envs.values()):
             continue
-        if not any(c["verifier"] == old["verifier"] and evidence_check(c) == evidence_check(old)
-                   and set(old.get("required_tools", [])) <= set(c.get("required_tools", [])) for c in proposed_checks):
-            raise CompileError(f"Unproven concrete evidence requirement {old['id']} from {requirement['work_package_id']} "
-                               "must be retained; semantic assertions cannot replace it", "/stage/goals")
+        if not any(retains_evidence(old, c) for c in proposed_checks):
+            issues.append(dict(path="/stage/goals", code="REQUIRED_EVIDENCE_NOT_RETAINED",
+                message=f"Unproven concrete evidence requirement {old['id']} from {requirement['work_package_id']} "
+                        "must be retained. Keep the original concrete check; a different command or semantic assertion is not equivalent. "
+                        "If the original condition cannot be met, return request_input or wait and explain the conflict.",
+                work_package_id=requirement["work_package_id"], required_criterion=deepcopy(old)))
+    if issues:
+        error = CompileError("; ".join(issue["message"] for issue in issues), "/stage/goals")
+        error.details = dict(issues=issues)
+        raise error
 
 
 def compile_plan(service, agent, payload, proposal, envs, run_id, now):
@@ -191,9 +217,10 @@ def compile_plan(service, agent, payload, proposal, envs, run_id, now):
     source_key = digest(payload.get("source_status", {}))
     env_keys = {mode: binding_fingerprint(env["assembly"]) for mode, env in envs.items()}
     for gi, item in enumerate(goal_proposals):
+        closes_stage = gi == len(goal_proposals) - 1
         old_goal = next((g for g in payload.get("existing_goals", []) if g.get("stage_id") == sid
                          and g.get("planning_key") == item["key"] and g["state"] == "completed"), None)
-        required_stage = {(c["id"], c["revision"]) for c in stage["acceptance_criteria"]} if gi == len(goal_proposals) - 1 else set()
+        required_stage = {(c["id"], c["revision"]) for c in stage["acceptance_criteria"]} if closes_stage else set()
         proven = {(r["criterion_id"], r["criterion_revision"]) for e in payload.get("evidence", [])
                   if old_goal and e.get("goal_id") == old_goal["id"] and e.get("passed") for r in e.get("verified_criteria", [])}
         if (old_goal and old_goal.get("proposal") == item and old_goal.get("source_key") == source_key
@@ -214,10 +241,10 @@ def compile_plan(service, agent, payload, proposal, envs, run_id, now):
                     planning_key=item["key"], proposal=deepcopy(item), source_key=source_key, environment_keys=env_keys,
                     role_signature=role_signature_value(agent))
         initialize(goal)
-        if gi == len(goal_proposals) - 1:
+        if closes_stage:
             inherit(goal, stage["acceptance_criteria"])
         # Preserve committed Goal obligations even when the model changes its decomposition.
-        if old_stage and gi == len(goal_proposals) - 1:
+        if old_stage and closes_stage:
             for old in payload.get("existing_goals", []):
                 if old.get("stage_id") == sid:
                     inherit(goal, old.get("acceptance_criteria", []))
@@ -232,7 +259,8 @@ def compile_plan(service, agent, payload, proposal, envs, run_id, now):
                         estimated_seconds=item_work["estimated_seconds"], estimate_basis="model",
                         estimated_tokens=agent["role"]["budget"]["work_tokens"], token_estimate_basis="role_budget_fallback")
             initialize(work)
-            if wi == len(item["work_packages"]) - 1:
+            closes_goal = wi == len(item["work_packages"]) - 1
+            if closes_goal:
                 inherit(work, goal["acceptance_criteria"])
             plan = AcceptanceController(env["assembly"]).validate_plan(item_work["verification"])
             # validate_plan appends the mandatory full-goal verifier. Its input
@@ -246,8 +274,14 @@ def compile_plan(service, agent, payload, proposal, envs, run_id, now):
                     required.add("browser_capture")
             payload_work = task_payload(agent, work)
             payload_work["task_spec"] = deepcopy(env["validated"]["task_spec"])
-            payload_work["objective"] += ("\nStage outcome: " + stage["expected_outcome"] + "\nGoal: " + goal["objective"]
-                + "\nScope: " + "; ".join(stage["scope"]) + "\nNon-goals: " + "; ".join(stage["non_goals"])
+            # The full-goal verifier reads the worker's task objective. Parent
+            # outcomes belong only to the package inheriting their acceptance.
+            if closes_goal:
+                payload_work["objective"] += "\nGoal: " + goal["objective"]
+                if closes_stage:
+                    payload_work["objective"] += "\nStage outcome: " + stage["expected_outcome"]
+            payload_work["objective"] += ("\nStage scope (bounds on permitted work, not additional deliverables): "
+                + "; ".join(stage["scope"]) + "\nNon-goals: " + "; ".join(stage["non_goals"])
                 + "\nMandatory constraints: " + "; ".join(objective["stage_planning"].get("constraints", [])))
             try:
                 AcceptanceController(env["assembly"]).validate_plan(dict(criteria=[c for c in plan["criteria"] if c["id"] != "goal"],

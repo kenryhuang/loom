@@ -212,6 +212,7 @@ def test_worker_loads_compiled_verification_without_second_model_plan(unified, p
     service, facade, aid, _ = unified
     def plan_or_review(agent, payload):
         if payload.get("stage"):
+            assert any(e.get("passed") and e.get("final_report", {}).get("text") for e in payload["evidence"])
             return dict(action="review_stage", reason="Recorded evidence satisfies this stage", source_refs=[e["id"] for e in payload["evidence"]],
                 result="completed", checks=[dict(c, source_refs=[e["id"] for e in payload["evidence"]]) for c in refs(payload["stage"]["acceptance_criteria"])])
         if payload["history"]:
@@ -369,6 +370,29 @@ def test_dependency_prevents_early_dispatch(unified):
     assert not service.store.list_sessions()
     facade.supervisor.dispatcher.dispatch(aid, works[0]['id'])
     assert len(service.store.list_sessions()) == 1
+
+
+def test_worker_objective_only_inherits_outcomes_it_is_responsible_for(unified):
+    service, facade, aid, _ = unified
+    value = proposal()
+    stage = value["stage"]
+    first = stage["goals"][0]
+    model, = first["work_packages"]
+    first["work_packages"].append({**deepcopy(model), "key": "mount", "objective": "Mount the container"})
+    second = {**deepcopy(first), "key": "integrate", "objective": "Verify integrated dashboard",
+              "depends_on": [first["key"]], "work_packages": [deepcopy(model)]}
+    stage["goals"].append(second)
+    service.agent_plan_provider = lambda *_: value
+    facade.supervisor.scheduler.advance(aid, manual=True)
+    snap = facade.store.snapshot(aid)
+    gids = snap["stages"][0]["goal_ids"]
+    tasks = {(w["goal_id"], w["order"]): w["compiled_payload"]["objective"] for w in snap["work_packages"]}
+    early, mount, integration = tasks[gids[0], 0], tasks[gids[0], 1], tasks[gids[1], 0]
+    assert first["objective"] not in early and first["objective"] in mount
+    assert second["objective"] in integration
+    assert stage["expected_outcome"] not in early and stage["expected_outcome"] not in mount
+    assert stage["expected_outcome"] in integration
+    assert all(stage["non_goals"][0] in task for task in tasks.values())
 
 
 def test_completed_goal_reuse_requires_receipt_and_unchanged_inputs(unified):
@@ -606,8 +630,8 @@ def test_new_routine_window_wakes_a_waiting_plan(unified, monkeypatch):
 
     service, facade, aid, _ = unified
     calls = []
-    def wait(*_):
-        calls.append(True)
+    def wait(_, payload):
+        calls.append(payload)
         return dict(action='wait', reason='No new source changes this window', source_refs=[])
     service.agent_plan_provider = wait
     with facade.store.sessions.transaction() as db:
@@ -623,6 +647,8 @@ def test_new_routine_window_wakes_a_waiting_plan(unified, monkeypatch):
     monkeypatch.setattr(facade.store, 'clock', lambda: later)
     facade.supervisor.scheduler.advance(aid, manual=True)
     assert len(calls) == 2
+    assert "previous_review" not in calls[0]
+    assert calls[1]["previous_review"]["reason"] == "No new source changes this window"
 
 
 def test_failed_execution_does_not_prevent_configuration_repair(unified):
@@ -949,3 +975,66 @@ def test_taken_over_session_allows_manual_revise(unified):
                                           expected_revision=facade.snapshot(aid)["revision"]))
     service.submit(sid, {**revise, "command_id": "manual-revise-2"})
     assert service.snapshot(sid)["task"]["objective"] == "Human revised objective"
+
+
+@pytest.mark.parametrize("mistake", ["nested", "conflicting", "invalid_dependency"])
+def test_misplaced_future_roadmap_is_validated_and_published(unified, monkeypatch, mistake):
+    import json
+
+    from loom.autonomy import plan_planner
+    from loom.core import ok
+    from tests.autonomy.test_planner import ReplyProvider, reply
+
+    service, facade, aid, _ = unified
+    canonical = proposal()
+    canonical["future"] = [dict(key="deliver", title="Deliver improvement",
+                                expected_outcome="Close the documented gap", depends_on=["current"])]
+    misplaced = deepcopy(canonical)
+    misplaced["stage"]["future"] = misplaced.pop("future")
+    if mistake == "conflicting":
+        misplaced["future"] = []
+    elif mistake == "invalid_dependency":
+        misplaced["stage"]["future"][0]["depends_on"] = ["unknown"]
+    replies = [reply(json.dumps(misplaced))]
+    if mistake != "nested":
+        replies.append(reply(json.dumps(canonical)))
+    provider = ReplyProvider(replies)
+    service.agent_plan_provider = None
+    service.config_path = "fixture.yaml"
+    monkeypatch.setattr(plan_planner, "load_task_config", lambda _: ok(None))
+    monkeypatch.setattr(plan_planner, "_create_provider", lambda *_a, **_k: ok(provider))
+    facade.supervisor.scheduler.advance(aid, manual=True)
+    assert len(provider.payloads) == (1 if mistake == "nested" else 2)
+    if mistake != "nested":
+        issues = provider.payloads[1]["repair"]["validation_error"]
+        assert ("/stage/future" if mistake == "conflicting" else "/future/0/depends_on") in issues
+    snap = facade.store.snapshot(aid)
+    assert len(snap["work_packages"]) == 1
+    assert snap["roadmaps"][0]["future"] == canonical["future"]
+    assert snap["plan_revisions"][0]["proposal"] == canonical
+
+
+def test_plan_with_one_missing_goals_bracket_publishes_on_first_attempt(unified, monkeypatch):
+    import json
+
+    from loom.autonomy import plan_planner
+    from loom.core import ok
+    from tests.autonomy.test_planner import ReplyProvider, reply
+
+    service, facade, aid, _ = unified
+    expected = proposal()
+    raw = json.dumps(expected, separators=(",", ":")).replace(']},"future":', '},"future":')
+    provider = ReplyProvider([reply(raw)])
+    service.agent_plan_provider = None
+    service.config_path = "fixture.yaml"
+    monkeypatch.setattr(plan_planner, "load_task_config", lambda _: ok(None))
+    monkeypatch.setattr(plan_planner, "_create_provider", lambda *_a, **_k: ok(provider))
+    facade.supervisor.scheduler.advance(aid, manual=True)
+    assert len(provider.payloads) == 1
+    revision, = facade.store.snapshot(aid)["plan_revisions"]
+    assert revision["proposal"] == expected
+    with facade.store.sessions.read() as db:
+        event = json.loads(db.execute("SELECT body FROM agent_events WHERE agent_id=? "
+            "AND json_extract(body,'$.type')='plan.protocol.normalized'", (aid,)).fetchone()[0])
+    assert event["payload"]["changes"][0]["rule"] == "insert_missing_closer"
+    assert facade.store.read_artifact(aid, event["payload"]["raw_response_ref"]["sha256"]) == raw

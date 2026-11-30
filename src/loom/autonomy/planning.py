@@ -136,7 +136,7 @@ class ObjectiveCoordinator:
 
         changed = False
         for work in snapshot["work_packages"]:
-            if (work.get("engine_version") != 2 or work.get("superseded_contract") or work["state"] in {"succeeded", "cancelled"}
+            if (work.get("engine_version") != 2 or work.get("superseded_contract") or work["state"] in {"succeeded", "cancelled", "skipped"}
                     or work["verification_plan"].get("rules_version", 0) >= RULES_VERSION):
                 continue
             try:
@@ -154,7 +154,7 @@ class ObjectiveCoordinator:
                     marker = digest([work["id"], work["contract_digest"], RULES_VERSION])
                     if (agent["generation"] != snapshot["generation"] or state.get("manual_pause")
                             or not stage or stage["state"] != "active" or stage.get("plan_id") != work["plan_id"]
-                            or latest_work["state"] in {"succeeded", "cancelled"} or latest_work.get("superseded_contract")
+                            or latest_work["state"] in {"succeeded", "cancelled", "skipped"} or latest_work.get("superseded_contract")
                             or latest_work["contract_digest"] != work["contract_digest"]
                             or marker in state.get("invalid_contracts", [])):
                         continue
@@ -297,6 +297,8 @@ class ObjectiveCoordinator:
                            required_verification=required_verification,
                            delivery_index=delivery_index([s for s in history if not stage or s["id"] != stage["id"]],
                                [g for g in goals if not stage or g.get("stage_id") != stage["id"]]))
+            if state["state"] == "waiting" and state.get("next_review_at") and not state.get("blocker"):
+                payload["previous_review"] = dict(reason=state.get("reason"), scheduled_for=state["next_review_at"])
         try:
             envs = environments(self.service, agent)
             payload["capabilities"] = capabilities(envs)
@@ -489,7 +491,7 @@ class ObjectiveCoordinator:
                     from loom.autonomy.control import enqueue
 
                     enqueue(db, aid, "plan-retire:" + stage["plan_id"], work["session_id"], "stop_run", work["goal_id"])
-                work.update(superseded_contract=True, state="cancelled")
+                work.update(superseded_contract=True, state="skipped" if work["state"] == "skipped" else "cancelled")
                 self.store.put(db, "agent_work_packages", work)
             db.execute("UPDATE agent_outbox SET state='superseded' WHERE id=? AND state='pending'", (work["id"],))
         for gid in stage["goal_ids"]:

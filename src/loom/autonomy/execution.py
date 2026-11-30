@@ -160,6 +160,8 @@ def report(store, service, db, agent, *, analysis_details=True):
                 automatic=bool(state.get("blocker")) and not manual_required(state["blocker"]),
             )
     for work in works:
+        if work["state"] == "skipped":
+            continue
         if work["state"] == "pending":
             predecessors = [
                 w

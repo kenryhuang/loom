@@ -174,7 +174,7 @@ class LoomService:
                     if not (link and link[0]):
                         row = db.execute('SELECT body FROM agent_work_packages WHERE id=?', (binding['work_package_id'],)).fetchone()
                         work = json.loads(row[0]) if row else {}
-                        if not work or work.get('superseded_contract') or work.get('contract_digest') != binding.get('contract_digest'):
+                        if not work or work.get('state') == 'skipped' or work.get('superseded_contract') or work.get('contract_digest') != binding.get('contract_digest'):
                             raise ServiceError('This execution contract was superseded; use the current stage plan', 409)
                         if command['type'] != 'resume':
                             raise ServiceError('Revise the stage plan or take over the Session before changing its execution contract', 409)

@@ -58,6 +58,8 @@ uv run loom --workspace /absolute/path/to/project
 
 新 Session 会立即保存，并等待任务输入。
 
+服务目录持续增长时，可用 `scripts/loom-service.sh cleanup` 预览清理，追加 `--apply` 执行。默认保留最近 7 天的已结束会话 token 流明细，并清除过期无引用 artifacts。定时任务、备份及数据库压缩见[服务数据维护](docs/service-maintenance.zh-CN.md)。
+
 ## Web 使用方法
 
 1. 使用服务启动时打印的 credential 连接。

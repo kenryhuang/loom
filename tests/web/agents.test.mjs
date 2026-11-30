@@ -998,6 +998,18 @@ test('Roadmap follows running, review and next-stage planning, then selects the 
   await view.refresh();assert.equal(phase(),'plan_next_stage');assert.equal(planning().open,true);
   assert.match(planning().querySelector('summary').textContent,/Plan next stage queued/);
   assert.doesNotMatch(planning().textContent,/Historical run · Stage review/);
+  Object.assign(data.objective_planning[0],{state:'waiting',next_review_at:'2026-11-28T17:33:54Z'});
+  await view.refresh();
+  const step=()=>view.root.querySelector('[data-phase="plan_next_stage"][aria-current="step"]');
+  assert.equal(step().dataset.state,'waiting');
+  assert.match(step().textContent,/Waiting for scheduled review/);
+  assert.doesNotMatch(planning().querySelector('summary').textContent,/Plan next stage|queued/);
+  assert.match(planning().querySelector('.agent-plan-next-check').textContent,/Next check:/);
+  data.objective_planning[0].state='awaiting_input';
+  await view.refresh();
+  assert.match(step().textContent,/Waiting for your answer/);
+  assert.doesNotMatch(planning().textContent,/Plan next stage is queued/);
+  data.objective_planning[0].state='ready';
   data.planning_activity.unshift({id:'next',objective_id:'quality',stage_id:'a',kind:'unified_plan',phase:'plan_next_stage',state:'planning',is_current:true,events:[]});
   await view.refresh();assert.match(planning().textContent,/Current run · Plan next stage/);
   view.root.querySelector('[data-roadmap-node="a"]').click();
@@ -1030,5 +1042,27 @@ test('Session management table shows execution state so blocked sessions are ide
   assert.match(rows[0].cells[1].textContent,/Paused/);
   assert.equal(rows[0].cells[1].querySelector('[title]')?.getAttribute('title'),'Plan revision limit reached; provide new input');
   assert.match(rows[1].cells[1].textContent,/Idle/);
+ }finally{view.close();dom.window.close();}
+});
+
+test('Skip is in the work package Status cell and sends the scoped command',async()=>{
+ const data=fixture();data.planning_engine=2;
+ data.work_packages=[{id:'w/blocked',goal_id:'g',state:'blocked',objective:'Blocked acceptance',session_id:'s'},
+  {id:'done',goal_id:'g',state:'succeeded',objective:'Accepted'},
+  {id:'old',goal_id:'g',state:'blocked',superseded_contract:true,objective:'Old contract'}];
+ let sent;
+ const {dom,view}=setup({json:async(path,options)=>{if(options?.body)sent={path,body:options.body};return path==='/v1/agents'?{agents:[data]}:data;}});
+ try{
+  await view.open();await view.select('a');
+  const root=document.createElement('div');view.renderGoalWork(root,data,{id:'g'});
+  const rows=root.querySelector('tbody').rows;
+  assert.equal(root.querySelectorAll('button').length,1);
+  assert.equal(rows[0].cells[1].querySelector('button').textContent,'Skip');
+  assert.equal(rows[0].cells[1].querySelector('a button'),null);
+  rows[0].cells[1].querySelector('button').click();await tick();
+  assert.equal(sent.path,'/v1/agents/a/work-packages/w%2Fblocked/skip');
+  assert.equal(sent.body.expected_revision,data.revision);
+  view.tab='Work';view.render();
+  assert.equal(view.root.querySelector('[data-queue-id="w/blocked"] td:nth-child(2) button').textContent,'Skip');
  }finally{view.close();dom.window.close();}
 });

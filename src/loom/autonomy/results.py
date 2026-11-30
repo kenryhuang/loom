@@ -24,7 +24,7 @@ def record_session_state(db, state):
         work["run_ids"].append(rid)
     status = run["state"]
     if status not in {"completed", "failed", "stopped"}:
-        if work["state"] not in {"succeeded", "failed", "cancelled"}:
+        if work["state"] not in {"succeeded", "failed", "cancelled", "skipped"}:
             work["state"] = "running" if status == "running" else "dispatched" if status == "queued" else "blocked"
             work["blocked_reason"] = None if status in {"running", "queued"} else state["task"]["state"]
         if status == "suspended" and run.get("stop_code") == "ACCEPTANCE_CAPABILITY_UNAVAILABLE":
@@ -46,7 +46,7 @@ def record_session_state(db, state):
                                         pinned=binding.get("acceptance_contract"))
     passed = work["acceptance_result"]["status"] == "passed"
     work.update(
-        state="succeeded" if status == "completed" and passed else ("cancelled" if status == "stopped" else "failed"),
+        state="skipped" if work["state"] == "skipped" else "succeeded" if status == "completed" and passed else ("cancelled" if status == "stopped" else "failed"),
         blocked_reason=None if status == "completed" and passed else (run.get("reason") or ("Acceptance did not pass" if status == "completed" else status)),
         terminal_run_id=rid,
         outcome=dict(run_state=status, reason=run.get("reason"), acceptance="passed" if passed else "unknown", event_cursor=cursor,

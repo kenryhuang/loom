@@ -90,7 +90,7 @@ class AutonomyService:
                 # The execution report needs contracts and recovery history;
                 # queue rows do not. Fetch the original work only on expansion.
                 keys = ['id', 'goal_id', 'session_id', 'state', 'objective', 'created_at', 'started_at',
-                        'dispatched_at', 'last_slice_at', 'blocked_reason', 'blocker']
+                        'dispatched_at', 'last_slice_at', 'blocked_reason', 'blocker', 'superseded_contract']
                 result['work_packages'] = [{**{k: w[k] for k in keys if k in w},
                     'recovery': {k: w.get('recovery', {}).get(k) for k in ('attempts', 'attempt_limit', 'exhausted')},
                     'details_lazy': True} for w in result['work_packages']]
@@ -539,6 +539,10 @@ class AutonomyService:
             from loom.autonomy.profile import command
 
             return command(self.store, aid, body)
+        if len(route) == 3 and route[0] == 'work-packages' and route[2] == 'skip' and method == 'POST':
+            from loom.autonomy.plan_commands import skip_work
+
+            return skip_work(self, aid, route[1], body)
         if len(route) == 3 and route[0] == 'goals' and route[2] == 'retry' and method == 'POST':
             with self.store.sessions.read() as db:
                 unified = self.store.get(db, 'agents', aid).get('planning_engine') == 2

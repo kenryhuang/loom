@@ -70,7 +70,7 @@ SCHEMA = obj(
         "future": {
             "type": "array",
             "maxItems": 3,
-            "description": "Tentative stages in dependency order. Keys must be unique and cannot be 'current'. "
+            "description": "Top-level sibling of stage. Tentative stages in dependency order. Keys must be unique and cannot be 'current'. "
             "depends_on may contain only 'current' (the proposed stage) or earlier future stage keys, without duplicates. "
             "Do not reference stage titles, delivery_key, Goal keys or database IDs.",
             "items": obj({"key": TEXT, "title": TEXT, "expected_outcome": TEXT, "depends_on": TEXTS}, ["key", "title", "expected_outcome", "depends_on"]),
@@ -87,6 +87,21 @@ SCHEMA = obj(
     },
     ["action", "reason", "source_refs"],
 )
+
+
+def normalize_stage_decision(value):
+    """Recover a misplaced roadmap before validating the complete decision."""
+    if not isinstance(value, dict) or value.get("action") != "propose_stage":
+        return value, []
+    stage = value.get("stage")
+    if not isinstance(stage, dict) or "future" not in stage:
+        return value, []
+    if "future" in value and value["future"] != stage["future"]:
+        raise ProtocolError("conflicting_future", [dict(path="/stage/future", message=(
+            "The two future lists differ. Return one roadmap in /future alongside /stage."))])
+    stage = stage.copy()
+    future = stage.pop("future")
+    return {**value, "stage": stage, "future": future}, [dict(path="/stage/future", change="Moved to /future")]
 
 
 def validate_dependencies(key, dependencies, seen, path):
@@ -149,9 +164,13 @@ def _trim_evidence(keep):
         if not isinstance(rows, list) or len(rows) <= keep:
             return
         cited = {ref for entry in payload.get("acceptance_support") or [] for ref in entry.get("source_refs", [])}
+        latest_report = next((row for row in reversed(rows) if row.get("final_report")), None)
+        if latest_report:
+            cited.add(latest_report["id"])
         pinned = [row for row in rows if isinstance(row, dict) and row.get("id") in cited]
         rest = [row for row in rows if not (isinstance(row, dict) and row.get("id") in cited)]
-        payload["evidence"] = pinned + rest[-max(0, keep - len(pinned)):]
+        remaining = max(0, keep - len(pinned))
+        payload["evidence"] = pinned + (rest[-remaining:] if remaining else [])
         payload["acceptance_support"] = acceptance_support(payload)  # Recompute so refs never point at dropped rows.
     return shrink
 
@@ -320,12 +339,14 @@ class StagePlanner:
         if _input_size(payload) > INPUT_HARD_LIMIT:
             raise ServiceError(f"Stage planning input exceeds {INPUT_HARD_LIMIT} characters; narrow the objective or explicit contracts", 409)
         if self.provider:
-            value = validate(self.provider(agent, payload), payload)
+            proposal, _ = normalize_stage_decision(self.provider(agent, payload))
+            value = validate(proposal, payload)
         else:
             if not self.service.config_path:
                 raise ServiceError("Configure a planning model before stage planning", 409)
             provider = _create_provider(load_task_config(self.service.config_path).unwrap(), model_name=agent["role"]["model"]).unwrap()
-            protocol = StructuredProtocol(name="agent_stage_review" if payload.get("stage") else "agent_stage_plan", version=2, schema=SCHEMA)
+            protocol = StructuredProtocol(name="agent_stage_review" if payload.get("stage") else "agent_stage_plan", version=2, schema=SCHEMA,
+                                          normalize=normalize_stage_decision)
 
             async def send(body, _attempt, mode):
                 bounded = BudgetProvider(

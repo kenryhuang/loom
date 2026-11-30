@@ -164,8 +164,9 @@ async def test_request_schema_reaches_http_without_mutating_shared_provider():
     assert output_mode(replace(shared, base_url='https://example.com/v1')) == 'text'
 
 
-def test_dashscope_kimi_k3_uses_json_object_mode():
-    provider = OpenAIProvider('test', 'kimi-k3', base_url='https://dashscope.aliyuncs.com/compatible-mode/v1')
+@pytest.mark.parametrize("model", ["kimi-k3", "deepseek-v4.1-flash-1017"])
+def test_dashscope_models_negotiate_json_object_mode(model):
+    provider = OpenAIProvider('test', model, base_url='https://dashscope.aliyuncs.com/compatible-mode/v1')
     assert output_mode(provider) == 'json_object'
     assert output_mode(replace(provider, base_url='https://example.com/v1')) == 'text'
     wired = protocol_provider(provider, PROTOCOL, 'json_object')
@@ -213,3 +214,25 @@ async def test_domain_error_identity_and_details_survive_protocol_exhaustion(sch
     with pytest.raises(ProtocolExhausted) as error:
         await request_structured(protocol=PROTOCOL, payload={}, send=send, validate=validate)
     assert issue in error.value.issues
+
+
+@pytest.mark.parametrize("raw", ['{"goals":[{}', '{"goals":[{},}', '{"goals":[{},"bad"} trailing',
+                                 '{"goals":[{"id":"a","id":"b"}}', '{"goals":[NaN}'])
+def test_missing_closer_recovery_rejects_partial_or_invalid_data(raw):
+    with pytest.raises(ProtocolError):
+        parse_response(LlmResponse(content=raw), repair_missing_closer=True)
+
+
+@pytest.mark.asyncio
+async def test_failed_syntax_retry_includes_bounded_context_at_the_error():
+    requests = []
+    async def send(body, attempt, mode):
+        requests.append(body)
+        if attempt == 1:
+            return LlmResponse(content='{"answer":"' + 'x' * 800 + '" "next":1}')
+        return LlmResponse(content='{"answer":"ok"}')
+
+    result = await request_structured(protocol=PROTOCOL, payload={}, send=send)
+    context = requests[1]["repair"]["error_context"]
+    assert result.value == {"answer": "ok"}
+    assert len(context["before"]) == 320 and context["after"] == '"next":1}'
