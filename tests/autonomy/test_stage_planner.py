@@ -142,13 +142,13 @@ def test_old_deliveries_trigger_one_fresh_baseline_investigation(agent_service):
     assert snap["goals"][-1]["producer"] == "stage_discovery"
 
 
-def model_fixture(agent_service, monkeypatch):
+def model_fixture(agent_service, monkeypatch, **policy):
     from loom.autonomy import stage_planner as module
     from loom.core import ok
     from tests.autonomy.test_planner import ReplyProvider
 
     service, facade, aid, _ = agent_service
-    configure(facade, aid)
+    configure(facade, aid, **policy)
     delivery(facade, aid)
     value = payload(facade, aid)
     valid = decision(None, value)
@@ -232,7 +232,10 @@ def test_semantic_correction_is_bounded_without_partial_commits(agent_service, m
 def test_review_contract_citation_correction_is_metered_bounded_and_preserves_stage(agent_service, monkeypatch, outcome):
     from tests.autonomy.test_planner import reply
 
-    facade, aid, provider, plan = model_fixture(agent_service, monkeypatch)
+    facade, aid, provider, plan = model_fixture(agent_service, monkeypatch, completion_criteria=["Integrated delivery verified"])
+    original = payload(facade, aid)["objective"]["acceptance_criteria"]
+    plan["stage"]["covers"] = refs(original)
+    plan["stage"]["goals"][-1]["requirement_refs"] = [c["id"] for c in original]
     plan["stage"]["goals"].insert(0, dict(
         key="component", objective="Verify a component before integration", acceptance=["Component tests pass"], depends_on=[],
     ))

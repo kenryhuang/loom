@@ -43,39 +43,14 @@ def meaningful_fields(value):
 
 
 def event_content(kind, data):
-    if kind.startswith("acceptance.plan."):
-        acceptance = data.get("acceptance") or {}
-        plan = (data.get("proposal") if kind == "acceptance.plan.proposed" else acceptance.get("plan")) or {}
-        titles = {"proposed": "Proposed acceptance plan", "accepted": "Acceptance plan ready", "revised": "Acceptance plan revised",
-                  "rejected": "Acceptance proposal rejected", "repairing": "Correcting acceptance plan"}
-        sections = []
-        if data.get("validation_error"):
-            sections.append(("Problem", data["validation_error"]))
-        criteria = plan.get("criteria", []) if isinstance(plan, dict) else []
-        for index, criterion in enumerate(criteria if isinstance(criteria, list) else [], 1):
-            if not isinstance(criterion, dict):
-                continue
-            lines = [str(criterion.get("description") or "No criterion description recorded")]
-            scope = criterion.get("scope")
-            if isinstance(scope, list) and scope:
-                lines.append("Scope: " + ", ".join(str(p) for p in scope))
-            methods = {"semantic": "Review the result and supporting evidence", "command": "Run a verification command",
-                       "artifact": "Check the deliverable", "source": "Check source evidence", "external": "External confirmation"}
-            if criterion.get("verifier"):
-                lines.append("Verification: " + methods.get(criterion["verifier"], criterion["verifier"]))
-            check = criterion.get("check") if isinstance(criterion.get("check"), dict) else {}
-            args = check.get("input") or {}
-            if isinstance(args, dict):
-                command = args.get("command") or (" ".join(map(str, args["argv"])) if isinstance(args.get("argv"), list) else "")
-                if command:
-                    lines.append("Command: " + str(command))
-            if check.get("path"):
-                lines.append("Deliverable: " + check["path"])
-            sections.append((f"Criterion {index}", "\n".join(lines)))
-        if isinstance(plan, dict):
-            sections.extend(meaningful_fields({"unresolved_requirements": plan.get("unresolved_requirements"),
-                "reason": plan.get("revision_reason") or acceptance.get("reason")}))
-        return titles.get(kind.rsplit(".", 1)[-1], "Acceptance plan"), sections
+    if kind.startswith('acceptance.definition.') or kind in {'acceptance.contract.frozen', 'acceptance.methods.revised'}:
+        acceptance = data.get('acceptance') or {}
+        definition = data.get('proposal') if kind == 'acceptance.definition.proposed' else acceptance.get('contract')
+        title = {'proposed': 'Proposed success definition', 'frozen': 'Success definition frozen',
+                 'revised': 'Verification methods revised', 'rejected': 'Success proposal rejected',
+                 'repairing': 'Correcting success definition'}[kind.rsplit('.', 1)[-1]]
+        return title, meaningful_fields({'requirements': (definition or {}).get('requirements'),
+            'issues': acceptance.get('issues'), 'reason': acceptance.get('reason'), 'error': data.get('validation_error')})
     if kind == "workspace.probed":
         profile = data.get("profile") or {}
         return "Workspace inspected", meaningful_fields({k: profile.get(k) for k in ("workspace", "limitations", "configuration", "files")})
@@ -88,9 +63,9 @@ def event_content(kind, data):
         return kind.replace(".", " "), meaningful_fields(active or {"plan": data.get("plan")})
     if kind == "artifact.created":
         artifact = data.get("artifact") or {}
-        if artifact.get("kind") in {"verification_evidence", "verification"}:
+        if artifact.get("kind") in {"business_assessment", "evidence_observation", "targeted_evidence"}:
             content = data.get("artifact_content")
-            title = "Verification evidence saved" if artifact["kind"] == "verification_evidence" else "Verification check saved"
+            title = "Verification evidence saved" if artifact["kind"] == "business_assessment" else "Verification check saved"
             return title, verification_artifact_fields(content) if content is not None else [("", "Verification content loads when expanded.")]
         return "Artifact saved", meaningful_fields({"path": artifact.get("relative_path") or artifact.get("local_path"),
             "kind": artifact.get("kind"), "byte_size": artifact.get("byte_size")})
@@ -100,12 +75,9 @@ def event_content(kind, data):
 def verification_artifact_fields(value):
     if not isinstance(value, dict):
         return meaningful_fields(value)
-    sections = [("", "Recorded verification check." if value.get("criterion") else
-        "Evidence supplied to the acceptance review. This bundle is not the final acceptance verdict.")]
-    sections.extend(meaningful_fields({"goal": value.get("goal")}))
-    plan = value.get("plan") or {"criteria": [value["criterion"]] if value.get("criterion") else []}
-    sections.extend(event_content("acceptance.plan.accepted", {"acceptance": {"plan": plan}})[1])
-    sections.extend(meaningful_fields({"result": value.get("result"), "detail": value.get("detail")}))
+    sections = [("", "Frozen requirements, recorded evidence and business assessment.")]
+    sections.extend(meaningful_fields({"contract": value.get("contract"), "observations": value.get("observations")}))
+    sections.extend(meaningful_fields({'assessment': value.get('assessment')}))
     for index, evidence in enumerate(value.get("evidence", []), 1):
         label = "Candidate answer under review" if evidence.get("id") == "candidate" else f"Evidence {index} · {evidence.get('tool', 'recorded evidence')}"
         if evidence.get("content"):

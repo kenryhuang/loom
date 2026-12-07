@@ -81,7 +81,7 @@ def test_reasoning_defaults_leave_room_for_answer_without_overriding_explicit_ca
     gate, _ = controller(provider)
     assert gate.input_budget()['max_output_tokens'] == 8192
     assert gate.config['model_timeout_seconds'] == 180
-    assert gate.config['max_seconds'] == 360
+    assert gate.config['max_seconds'] == 600
     # Explicit task caps stay authoritative even when they may be insufficient.
     limited, _ = controller(provider, {'max_output_tokens': 1000, 'max_seconds': 90, 'model_timeout_seconds': 30})
     assert limited.input_budget()['max_output_tokens'] == 1000
@@ -90,7 +90,7 @@ def test_reasoning_defaults_leave_room_for_answer_without_overriding_explicit_ca
     provider.max_completion_tokens = 2000
     assert gate.input_budget()['max_output_tokens'] == 2000
     provider.request_options = {'enable_thinking': False}
-    assert gate.config['max_seconds'] == 180
+    assert gate.config['max_seconds'] == 600
     assert gate.config['max_output_tokens'] == 524288
 
 

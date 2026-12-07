@@ -17,89 +17,32 @@ PLAN_CODES = {'TOOLS_UNAVAILABLE', 'TOKEN_BUDGET', 'ACCEPTANCE_CONTRACT', 'EXTER
 
 
 def assess(state, *, failure=None):
-    """Report every cause, including simultaneous capability and budget gaps."""
     acceptance = state.get('acceptance') or {}
-    decision = acceptance.get('decision') or {}
-    code = decision.get('reason_code') or acceptance.get('cause_code') or (state.get('run') or {}).get('stop_code')
+    stop = (state.get('run') or {}).get('stop_code')
+    code = (acceptance.get('decision') or {}).get('reason_code') or acceptance.get('cause_code')
     causes = []
-
-    def add(code, **details):
-        row = dict(code=code, details=details)
-        if row not in causes:
-            causes.append(row)
-
-    failure = failure if failure is not None else (state.get('run') or {}).get('failure') or {}
-    if (state.get('run') or {}).get('stop_code') == 'ACTIVE_TIME_BUDGET_EXCEEDED':
-        add('ACTIVE_TIME_BUDGET')
-    if (state.get('run') or {}).get('stop_code') == 'MODEL_RESPONSE_INVALID':
-        add('MODEL_RESPONSE_INVALID')
-    if (state.get('run') or {}).get('stop_code') == 'MODEL_OUTPUT_LIMIT':
-        add('MODEL_OUTPUT_LIMIT')
-    if (failure.get('code') in {'LLM_FAILED', 'LLM_TRANSPORT_ERROR', 'TIMEOUT'}
-            and failure.get('retryable') is True):
-        add('PROVIDER_TRANSIENT', failure=failure)
-    budget = acceptance.get('budget') or decision.get('budget') or {}
-    if code in BUDGET_CODES or any(budget.get(used, 0) >= budget.get(limit, float('inf')) for used, limit in (
-            ('model_calls', 'max_model_calls'), ('elapsed_seconds', 'max_seconds'))):
-        add('ACCEPTANCE_BUDGET', budget=budget, cause_code=code, input_budget=acceptance.get('input_budget', {}))
-    if code in MANUAL_CODES:
-        add(code)
-    if code == 'TOKEN_BUDGET_EXCEEDED':
-        add('TOKEN_BUDGET')
-    if code in {'ACCEPTANCE_PROTOCOL', 'ACCEPTANCE_FAILED', 'ACCEPTANCE_VERIFICATION_ERROR'}:
-        add('ACCEPTANCE_PROTOCOL', protocol=acceptance.get('protocol', {}))
-    if code == 'ACCEPTANCE_CONTRACT_INVALID':
-        add('ACCEPTANCE_CONTRACT', reason=acceptance.get('reason'))
-    if (state.get('run') or {}).get('stop_code') == 'PLAN_INCOMPLETE':
-        add('PLAN_INCOMPLETE')
-    for result in acceptance.get('results', []):
-        # Results from an invalid contract cannot authorize capability repair.
-        # Keep them in history; the owner must first publish a valid contract.
-        if code == 'ACCEPTANCE_CONTRACT_INVALID' or result.get('status') == 'passed' or result.get('deferred'):
-            continue
-        gap = result.get('gap') or {}
-        targets = gap.get('targets', [])
-        missing = [t['value'] for t in targets if t.get('kind') == 'tool']
-        malformed = [t for t in missing if any(c.isspace() for c in t)]
-        if malformed:
-            # Historical verifier replies may put shell commands in tool IDs.
-            # Reverify the failed criterion; never install commands as tools or
-            # treat the missing execution evidence as satisfied.
-            add('ACCEPTANCE_PROTOCOL', criterion_id=result['criterion_id'], invalid_tool_targets=malformed)
-            missing = [t for t in missing if t not in malformed]
-        if missing:
-            add('TOOLS_REQUIRED', tool_ids=sorted(set(missing)), criterion_id=result['criterion_id'])
-        if gap.get('kind') == 'external_dependency':
-            add('ACCEPTANCE_EXTERNAL_DEPENDENCY', criterion_id=result['criterion_id'], gap=gap)
-        elif gap.get('kind') == 'insufficient_evidence_view':
-            add('EVIDENCE_VIEW', criterion_id=result['criterion_id'], gap=gap)
-        elif gap.get('kind') == 'verification_method':
-            add('ACCEPTANCE_CONTRACT', criterion_id=result['criterion_id'], gap=gap)
+    if stop in {'ACTIVE_TIME_BUDGET_EXCEEDED', 'MODEL_RESPONSE_INVALID', 'MODEL_OUTPUT_LIMIT', 'TOKEN_BUDGET_EXCEEDED'}:
+        causes.append(dict(code={'ACTIVE_TIME_BUDGET_EXCEEDED': 'ACTIVE_TIME_BUDGET',
+                                 'TOKEN_BUDGET_EXCEEDED': 'TOKEN_BUDGET'}.get(stop, stop), details={}))
+    for issue in acceptance.get('issues', []):
+        causes.append(dict(code=issue['kind'], details=deepcopy(issue)))
+    if code and code != 'ACCEPTANCE_PASSED':
+        causes.append(dict(code=code, details=dict(reason=acceptance.get('reason'))))
+    failure = failure or (state.get('run') or {}).get('failure') or {}
+    if failure.get('retryable') and failure.get('code') in {'LLM_FAILED', 'LLM_TRANSPORT_ERROR', 'TIMEOUT'}:
+        causes.append(dict(code='PROVIDER_TRANSIENT', details=dict(failure=failure)))
     for item in (state.get('plan') or {}).get('items', []):
         if item.get('status') == 'blocked':
-            blocker = item.get('blocker') or {}
-            kind = blocker.get('code')
-            add({'TOKEN_BUDGET': 'TOKEN_BUDGET', 'TOOLS_UNAVAILABLE': 'TOOLS_REQUIRED'}.get(kind, kind or 'UNKNOWN'),
-                tool_ids=blocker.get('tool_ids', []), plan_item_id=item['id'])
-    if acceptance.get('state') in {'blocked', 'needs_repair'}:
-        if (acceptance.get('plan') or {}).get('criteria') and (acceptance.get('results') or code not in BUDGET_CODES):
-            add('ACCEPTANCE_REVIEW', assessment_id=decision.get('assessment_id'))
-        elif not causes:
-            add('LEGACY_ACCEPTANCE', unresolved_requirements=(acceptance.get('plan') or {}).get('unresolved_requirements', []))
+            causes.append(dict(code=(item.get('blocker') or {}).get('code', 'UNKNOWN'), details=dict(plan_item_id=item['id'])))
     if not causes:
         return None
-    source = dict(run_id=(state.get('run') or {}).get('id'), task_revision=state['task'].get('revision'),
-                  task=state['task'], acceptance=acceptance, plan=state.get('plan'), autonomy=state.get('autonomy'), failure=failure)
-    mode = 'reassemble'
-    if any(c['code'] in MANUAL_CODES | {'EXTERNAL_DEPENDENCY', 'UNKNOWN'} for c in causes):
-        mode = 'manual'
-    elif ({c['code'] for c in causes} <= {'ACCEPTANCE_BUDGET', 'TOKEN_BUDGET', 'PROVIDER_TRANSIENT', 'ACTIVE_TIME_BUDGET', 'MODEL_RESPONSE_INVALID'}
-          and not any(c['details'].get('plan_item_id') for c in causes)
-          and code not in {'ACCEPTANCE_INPUT_BUDGET', 'ACCEPTANCE_OUTPUT_BUDGET'}):
-        mode = 'resume'
-    return dict(schema_version=1, source_key=digest(source), causes=causes, mode=mode,
-                reset=['workflow', 'plan', 'acceptance', 'context'] if mode == 'reassemble' else [],
-                original_objective=(state.get('recovery_context') or {}).get('original_objective', state['task']['objective']))
+    # Definition changes, method repair and unavailable evidence never trigger automatic reassembly.
+    resumable = {'ACCEPTANCE_TIMEOUT', 'ACCEPTANCE_BUDGET_EXHAUSTED', 'ACTIVE_TIME_BUDGET',
+                 'TOKEN_BUDGET', 'MODEL_RESPONSE_INVALID', 'PROVIDER_TRANSIENT'}
+    resume = all(c['code'] in resumable and not c['details'].get('plan_item_id') for c in causes)
+    source = dict(task=state['task'], acceptance=acceptance, run_id=(state.get('run') or {}).get('id'))
+    return dict(source_key=digest(source), causes=causes, mode='resume' if resume else 'manual', reset=[],
+                original_objective=state['task']['objective'])
 
 
 def validate_plan_blocker(value):

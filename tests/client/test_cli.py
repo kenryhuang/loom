@@ -113,7 +113,9 @@ def test_question_arriving_during_resume_opens_session_for_answer(api, monkeypat
     credential.write_text(client.token)
     assert main(["--resume", sid, "--url", client.url, "--token-file", str(credential)]) == 0
     assert apps[0].session_id == sid
-    assert service.snapshot(sid)["task"]["state"] == "paused"
+    snapshot = service.snapshot(sid)
+    assert snapshot["input_request"]["id"] == "q" and snapshot["input_request"]["state"] == "pending"
+    assert snapshot["task"]["state"] in {"paused", "awaiting_input"}
 
 
 def test_token_budget_options_create_query_update_and_resume(api, monkeypatch, capsys):

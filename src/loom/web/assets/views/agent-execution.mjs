@@ -7,7 +7,11 @@ const states={pending:'Waiting for scheduling',dispatched:'Waiting for an execut
 const phases={snapshot:'Preparing snapshot',factual_analysis:'Factual analysis',deep_eval:'Deep Eval',feedback:'Analysis complete'};
 const label=s=>states[s] || s || '—';
 const time=t=>t?new Date(t).toLocaleString(undefined,{hour12:false}):'—';
-const button=(name,fn)=>{const b=element('button','quiet',name);b.type='button';b.addEventListener('click',fn);return b;};
+const button=(name,fn)=>{const b=element('button','quiet',name);b.type='button';b.addEventListener('click',async()=>{
+  if(b.disabled)return;
+  b.disabled=true;
+  try{await fn();}finally{b.disabled=false;}
+});return b;};
 const link=(name,href)=>{const a=element('a','',name);a.href=href;return a;};
 const stamp=w=>w.last_slice_at || w.started_at || w.dispatched_at || w.created_at;
 const newest=(a,b)=>(Date.parse(stamp(b)) || 0)-(Date.parse(stamp(a)) || 0);
@@ -59,11 +63,21 @@ function blockerDetails(root,items,d,view) {
 
 export function appendSkip(root,d,w,view) {
   if(d.planning_engine!==2 || w.superseded_contract || !['blocked','failed','dispatched'].includes(w.state))return;
-  const skip=button('Skip',()=>view.act(()=>view.api.post(d.id,`work-packages/${encodeURIComponent(w.id)}/skip`,{
-    command_id:globalThis.crypto.randomUUID(),expected_revision:d.revision
-  })));
+  const skip=button('Skip',()=>view.act(()=>{
+    const {agent,work}=resolveWorkAction(view,d.id,w.id);
+    if(agent.planning_engine!==2 || !['blocked','failed','dispatched'].includes(work.state))throw new Error('This task can no longer be skipped.');
+    return view.api.post(agent.id,`work-packages/${encodeURIComponent(work.id)}/skip`,{
+      command_id:globalThis.crypto.randomUUID(),expected_revision:agent.revision
+    });
+  }));
   skip.title='Skip this attempt and reconsider unfinished acceptance goals in the next plan';
   root.append(skip);
+}
+
+function resolveWorkAction(view,agentId,workId) {
+  const agent=view.detail,work=agent?.work_packages?.find(w=>w.id===workId);
+  if(agent?.id!==agentId || !work || work.superseded_contract)throw new Error('The task changed. Check the current execution queue.');
+  return {agent,work};
 }
 
 export function renderExecution(root,d,view) {
@@ -86,10 +100,14 @@ export function renderExecution(root,d,view) {
     const reason=w.state==='succeeded'?'Acceptance passed':(w.recovery?.exhausted || w.blocker?.code==='RECOVERY_EXHAUSTED'?'Suspended; waiting for manual recovery':w.blocked_reason) || issues[0]?.reason;
     if(reason && !['running','dispatched'].includes(w.state))result.append(compact(reason,w.state==='succeeded'?'muted':''));
     const detail=roadmapDisclosure(view,result,d,`execution:${w.id}`,'Details');
-    if(d.state==='enabled' && ['blocked','failed'].includes(w.state))refs.append(button('Re-evaluate recovery',()=>view.act(()=>view.api.post(d.id,'commands',{
-      command_id:globalThis.crypto.randomUUID(),type:'recover',expected_revision:d.revision,
-      payload:{work_package_id:w.id,reason:'User requested re-evaluating the recovery configuration against the current structured blocker'}
-    }))));
+    if(d.state==='enabled' && ['blocked','failed'].includes(w.state))refs.append(button('Re-evaluate recovery',()=>view.act(()=>{
+      const {agent,work}=resolveWorkAction(view,d.id,w.id);
+      if(agent.state!=='enabled' || !['blocked','failed'].includes(work.state))throw new Error('The task no longer needs recovery. Check its current status.');
+      return view.api.post(agent.id,'commands',{
+        command_id:globalThis.crypto.randomUUID(),type:'recover',expected_revision:agent.revision,
+        payload:{work_package_id:work.id,reason:'User requested re-evaluating the recovery configuration against the current structured blocker'}
+      });
+    })));
     const fill=work=>{
       const w=work,context=w.latest_context;
       detail.append(element('p','',w.objective),element('code','agent-roadmap-id',w.id));

@@ -9,12 +9,28 @@ import pytest
 
 from loom.core import ok, thaw_json
 from loom.llm.api import LlmResponse, LlmToolCall
-from loom.tasks.assembly import TaskAssembly, load_task_spec
+from loom.tasks.assembly import load_task_spec
 from loom.tasks.evidence import PAGE_CHARS
 from loom.tasks.request import TaskRequest, TaskRunOptions
 from loom.tasks.runner import run_generic_task
 from loom.tools.collections import research_collection
 from tests.acceptance_fakes import FixtureVerifier
+from tests.acceptance_fakes import prepared_assembly as TaskAssembly
+
+
+class UnavailableSourceVerifier(FixtureVerifier):
+    async def chat(self, messages, tools=None, cancellation=None, **kwargs):
+        from tests.acceptance_fakes import response as verify_response
+        payload = json.loads(messages[1].content)
+        value = verify_response(messages[0].content, payload)
+        if messages[0].content.startswith('Assess only'):
+            for row in value['results']:
+                row.update(status='undetermined', evidence_ids=[])
+            value['verified_sources'] = []
+            value['issues'] = [dict(kind='evidence_unavailable', requirement_ids=[r['requirement_id'] for r in value['results']],
+                reason='Cannot inspect requested source ' + SOURCE, required_fact='Actual source contents',
+                suggested_action='Restore source access', targets=[])]
+        return ok(LlmResponse(json.dumps(value)))
 
 
 class AnswerProvider:
@@ -118,7 +134,7 @@ async def test_http_failures_are_known_tool_failures_not_execution_unknown(monke
     if isinstance(error, HTTPError):
         assert result.error.metadata["status_code"] == error.code
     assert next(iter(assembly.runtime.operations.values()))["status"] == "failed"
-    assert assembly.output_error() and not assembly.snapshot()["verified_sources"]
+    assert not assembly.snapshot()["verified_sources"]
     await assembly.close()
 
 
@@ -135,7 +151,9 @@ async def test_manual_links_and_memory_cannot_complete_research(monkeypatch):
     result = await assembly.handlers()["finish"]({"report": "模型记忆中的介绍"})
     assert thaw_json(result.unwrap().value)["accepted"] is False
     assert not assembly.snapshot()["verified_sources"]
-    result = await run_generic_task(assembly.request, provider=AnswerProvider())
+    provider = AnswerProvider()
+    provider.verification_provider = UnavailableSourceVerifier()
+    result = await run_generic_task(assembly.request, provider=provider)
     assert result.ok and result.value.run_result.metrics.outcome == "paused"
     await assembly.close()
 
@@ -147,12 +165,10 @@ async def test_verified_retrieval_is_retained_and_finish_accepts_report(monkeypa
     request = TaskRequest(f"读取 {SOURCE} 并总结", task_spec=spec)
     assembly = TaskAssembly(request)
     fetched = thaw_json((await assembly.handlers()["fetch_url"]({"url": SOURCE})).unwrap().value)
-    assert not assembly.output_error()
     assert fetched["artifact"]["kind"] == "source"
     restored = TaskAssembly(request)
     restored.restore(assembly.snapshot())
     assert restored.snapshot()["verified_sources"][SOURCE] == fetched["artifact"]
-    assert not restored.output_error()
     assert (
         thaw_json((await restored.handlers()["finish"]({"report": "Python 是免费开源的语言。"})).unwrap().value)["accepted"] is False
     )  # Retrieval alone is not task acceptance.
@@ -189,7 +205,6 @@ async def test_source_journal_replay_restores_verified_proof_without_refetch(mon
     restored.restore(before)
     replayed = (await restored.handlers()["fetch_url"]({"url": SOURCE}, options)).unwrap()
     assert original == replayed and bridge.artifacts == 1
-    assert not restored.output_error()
     assert restored.snapshot()["verified_sources"][SOURCE]["sha256"] == "source-digest"
     await first.close()
     await restored.close()
@@ -203,7 +218,7 @@ async def test_401_followed_by_model_memory_stays_incomplete(monkeypatch):
     monkeypatch.setattr("loom.tools.collections.urlopen", fail)
 
     class Provider(AnswerProvider):
-        verification_provider = FixtureVerifier()
+        verification_provider = UnavailableSourceVerifier()
         calls = 0
 
         async def chat(self, messages, tools=None, cancellation=None, tool_choice=None):

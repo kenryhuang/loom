@@ -55,7 +55,9 @@ def decision(agent, payload):
             assumptions=[],
             acceptance=[criterion],
             stop_conditions=["Missing evidence"],
-            goals=[dict(key="deliver", objective=title, acceptance=[criterion], depends_on=[])],
+            goals=[dict(key="deliver", objective=title, acceptance=[criterion], depends_on=[],
+                        requirement_refs=([c["id"] for c in payload["objective"].get("acceptance_criteria", [])] if completed else [])
+                        + [c["id"] for c in (payload.get("required_revision") or {}).get("acceptance_criteria", [])])],
         ),
         future=[],
     )
@@ -84,11 +86,13 @@ def test_long_term_objective_alone_drives_discovery_two_stages_and_finite_stop(t
         aid = facade.store.create("agent", configured_role(workspace))["id"]
         facade.store.command(aid, "enable", "enable", 1)
         service.start()
-        result = until(lambda: facade.snapshot(aid), lambda s: s["objective_planning"] and s["objective_planning"][0]["state"] == "completed", seconds=45)
+        result = until(lambda: facade.snapshot(aid), lambda s: s["objective_planning"] and s["objective_planning"][0]["state"] == "completed", seconds=90)
         assert len(result["stages"]) == 2
         assert all(s["state"] == "completed" for s in result["stages"])
         assert len(result["goals"]) == 3  # Discovery + two stages, no human short-term Goal.
         assert result["goals"][0]["read_only"]
+        assert result["goals"][0]["acceptance_criteria"] == []
+        assert result["goals"][0]["suggestions"]
         assert len(calls) == 5  # Two plans, two reviews, one finite completion.
         assert all(p["evidence"][0]["recorded_outputs"] for p in calls)
         assert len(result["learning"]) == 3

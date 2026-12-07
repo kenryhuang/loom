@@ -48,7 +48,7 @@ def test_running_guidance_annotation_and_action_evidence_at_next_request(tmp_pat
         (tmp_path / "release-request").touch()
         second = until(lambda: facade.snapshot(aid), lambda s: len(s["learning"]) == 2 and s["learning"][-1]["state"] in {"completed", "incomplete"})
         assert second["goals"][-1]["state"] == "completed", second
-        assert second["learning"][-1]["state"] == "incomplete" and "no new completed units" in second["learning"][-1]["blocked_reason"]
+        assert second["learning"][-1]["state"] == "completed"
         sid = second["sessions"][0]["session_id"]
         rid = second["work_packages"][-1]["run_ids"][0]
         assert len(second["sessions"]) == 1
@@ -62,7 +62,15 @@ def test_running_guidance_annotation_and_action_evidence_at_next_request(tmp_pat
         assert all(u.get("causal_effect") != "improved" for u in uses)
         contexts = facade.dispatch("GET", [aid, "context"], {})["context"]
         actual = [facade.store.read_artifact(aid, c["artifact_ref"]["sha256"]) for c in contexts if c["run_id"] == rid]
-        assert any("Current fixture workspace only" in json.dumps(c) for c in actual)
+        # Completed learning may publish a newer memory revision. An annotation
+        # is required in context only when that exact original record is selected.
+        guided = [c for c in actual if guide["id"] in json.dumps(c)]
+        assert guided  # Inspect the next request, not the pre-annotation snapshot.
+        selected = [c for c in guided if source["record_id"] in json.dumps(c) and source["content_digest"] in json.dumps(c)]
+        if selected:
+            assert any("Current fixture workspace only" in json.dumps(c) for c in selected)
+        with service.store.read() as db:
+            assert any("Current fixture workspace only" in r[0] for r in db.execute("SELECT body FROM memory_annotations"))
         assert first["learning"][0]["terminal_event_cursor"] < second["learning"][1]["terminal_event_cursor"]
     finally:
         (tmp_path / "release-request").touch()
@@ -88,7 +96,7 @@ def test_failed_run_publishes_lesson_without_claiming_success(tmp_path):
         service.start()
         first = until(lambda: facade.snapshot(aid), lambda s: s["learning"] and s["learning"][0]["state"] in {"completed", "incomplete"}, seconds=45)
         assert first["work_packages"][0]["state"] == "failed"
-        assert first["learning"][0]["state"] == "incomplete" and "no new completed units" in first["learning"][0]["blocked_reason"], first["learning"]
+        assert first["learning"][0]["state"] == "completed", first["learning"]
         memories = MemoryStore(service.store.path, workspace=tmp_path).search("Session missing-file")["records"]
         assert any(r["kind"] == "lessons" for r in memories), memories
         # The queue now holds unknown failures for human intervention before moving on.

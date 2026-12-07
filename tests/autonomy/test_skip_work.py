@@ -46,7 +46,7 @@ def test_skip_requests_plan_and_preserves_unfinished_acceptance(unified):
     assert carry['type'] == 'skip_work'
     assert carry['acceptance'] == work['acceptance_criteria']
     assert carry['reason'] == work['blocked_reason']
-    assert payload['required_verification'][0]['work_package_id'] == work['id']
+    assert 'required_verification' not in payload
     snap = facade.store.snapshot(aid)
     assert len(snap['plan_revisions']) == 2
     original = next(w for w in snap['work_packages'] if w['id'] == work['id'])

@@ -5,6 +5,12 @@ from difflib import SequenceMatcher
 from loom.service.contracts import ServiceError
 
 
+def direction_conflict(message, proposed, existing):
+    error = ServiceError(message, code='PLAN_DIRECTION')
+    error.details = dict(proposed=proposed, existing=existing)
+    return error
+
+
 def delivery_index(stages, goals):
     # Keep all identities for validation even when the narrative history is bounded.
     return dict(
@@ -18,7 +24,8 @@ def validate_overlap(stage, existing):
     for old in stages:
         similarity = SequenceMatcher(None, stage['expected_outcome'].casefold(), old['expected_outcome'].casefold()).ratio()
         if old['state'] not in {'cancelled', 'superseded'} and (old['delivery_key'] == stage['delivery_key'] or similarity > 0.85):
-            raise ServiceError('Proposed stage repeats an existing delivery; provide a concrete different contribution')
+            raise direction_conflict('Proposed stage repeats an existing delivery; provide a concrete different contribution',
+                                     stage['expected_outcome'], old['expected_outcome'])
 
     completed_integrations = {s['goal_ids'][-1] for s in stages if s['state'] == 'completed' and s.get('goal_ids')}
     for index, item in enumerate(stage['goals']):
@@ -38,9 +45,10 @@ def validate_overlap(stage, existing):
                 continue
             if integrates_new_work and old['state'] == 'completed' and old.get('stage_id') and old['id'] in completed_integrations:
                 continue
-            error = ServiceError(
+            error = direction_conflict(
                 f"/stage/goals/{index}/objective: Stage Goal overlaps existing work {old['id']}; "
-                'reuse a compatible unassigned completed Goal or describe the concrete new scope'
+                'reuse a compatible unassigned completed Goal or describe the concrete new scope',
+                item['objective'], old['objective']
             )
-            error.details = dict(goal_id=old['id'], stage_id=old.get('stage_id'), similarity=similarity)
+            error.details.update(goal_id=old['id'], stage_id=old.get('stage_id'), similarity=similarity)
             raise error

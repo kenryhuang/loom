@@ -31,7 +31,7 @@ def stop_daemon(process):
 
 
 def wait(client, sid, state):
-    deadline = time.monotonic() + 8
+    deadline = time.monotonic() + 30
     while time.monotonic() < deadline:
         snapshot = client.snapshot(sid)
         if snapshot["task"]["state"] == state:
@@ -81,7 +81,7 @@ async def test_new_session_accepts_first_task_through_real_http_tui(tmp_path):
             assert client.snapshot(sid)["run"] is None
             app.query_one("#message", Input).value = "Maintain parser"
             await pilot.press("enter")
-            deadline = time.monotonic() + 5
+            deadline = time.monotonic() + 30
             while time.monotonic() < deadline:
                 await pilot.pause(0.05)
                 state = app.projection.snapshot

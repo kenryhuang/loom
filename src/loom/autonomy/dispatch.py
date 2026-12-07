@@ -9,9 +9,8 @@ from loom.service.contracts import ServiceError
 
 def task_payload(agent, work, binding=None):
     role = agent["role"]
-    text = work["objective"] + "\nAcceptance criteria:\n" + "\n".join("- " + c for c in work["acceptance"])
     payload = dict(
-        objective=text,
+        objective=work["objective"],
         workspace=role["working_directory"],
         model=role["model"],
         plan_mode=role.get("plan_mode") or "auto",
@@ -226,11 +225,32 @@ class Dispatcher:
                 )
                 if compiled:
                     binding.update(engine_version=2, plan_id=work["plan_id"], contract_digest=work["contract_digest"],
-                                   verification_plan=work["verification_plan"], input_bindings=resolve(self.store, db, aid, work))
+                                   intent=work["intent"], input_bindings=resolve(self.store, db, aid, work))
+                if not compiled:
+                    from loom.tasks.request import TaskRequest
+                    from loom.tasks.success_contract import intent_record
+                    from loom.tasks.workspace_probe import digest as intent_digest
+
+                    original = next(o for o in agent['role']['long_term_objectives'] if o['id'] == goal['long_term_objective_id'])
+                    intent = intent_record(TaskRequest(original['desired_outcome'],
+                        constraints=tuple(original.get('stage_planning', {}).get('constraints', []))))
+                    intent['scope'] = work['objective']
+                    if agent['role'].get('role_text'):
+                        intent['sources'].append(dict(id='user:role', text=agent['role']['role_text'], kind='constraint'))
+                    if goal.get('producer') == 'human':
+                        intent['sources'].append(dict(id='user:goal', text=goal['objective'], kind='output'))
+                        intent['sources'].extend(dict(id=c['id'], text=c['text'], kind='output') for c in work.get('acceptance_criteria', []))
+                    if goal.get('producer') != 'human':
+                        intent['sources'].extend(dict(id=c['id'], text=c['text'], kind='output') for c in work.get('acceptance_criteria', []))
+                    intent['digest'] = intent_digest({k: v for k, v in intent.items() if k != 'digest'})
+                    binding.update(intent=intent)
                 from loom.autonomy.acceptance import contract_key
 
                 binding["acceptance_contract"] = contract_key(work["acceptance_criteria"])
                 state["autonomy"] = binding
+                # Provenance belongs to the task, not its current controller.
+                # Taking over or saving the description cannot turn planner prose into user authority.
+                state['task_origin'] = dict(producer='agent_planner', intent=deepcopy(binding['intent']))
                 state["task"]["objective"] = payload["objective"]
                 state["task"]["goal_revision"] += 1
                 state["task"]["limits"].update(payload["limits"])

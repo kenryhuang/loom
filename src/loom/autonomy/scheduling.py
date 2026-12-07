@@ -292,25 +292,26 @@ class QueueScheduler:
                 legacy = (work.get("slice") or {}).get("pause_command_id") == control.get("command_id") and bool(control.get("command_id"))
                 if control.get("command_id") and not legacy:
                     raise ServiceError("The Session is under a manual pause or stop; resume it manually - the scheduler never overrides human control", 409, code=Code.MANUAL_PAUSE)
-                # Acceptance repair restarts with a repaired spec instead of
-                # resuming the old run, so the checkpoint premise only guards
-                # the resume paths.
                 from loom.service.failures import failure_details
                 from loom.tasks.recovery import assess
 
                 recovery_report = assess(state, failure=failure_details(db, state))
-                acceptance_repair = recovery_report is not None and recovery_report['mode'] == 'reassemble'
                 if recovery_report and recovery_report['mode'] == 'manual':
                     if any(c['code'] == 'MODEL_OUTPUT_LIMIT' for c in recovery_report['causes']):
                         raise ServiceError("Output limit reached; increase the per-response limit or split the delivery before resuming", 409,
                                            code=Code.EXECUTION_INPUT)
-                    raise ServiceError("Recovery needs external dependencies or unknown execution results handled first", 409, code=Code.EXECUTION_INPUT)
-                if not acceptance_repair and not run.get("checkpoint") and not state.get("context"):
+                    # The structured report lets the planning layer route verified
+                    # acceptance gaps into a revision request; execution stays parked.
+                    error = ServiceError("Recovery needs external dependencies or unknown execution results handled first", 409,
+                                         code=Code.EXECUTION_INPUT)
+                    error.details = dict(recovery=dict(causes=recovery_report['causes'], mode=recovery_report['mode'],
+                                                       source_key=recovery_report['source_key']))
+                    raise error
+                if not run.get("checkpoint") and not state.get("context"):
                     raise ServiceError("Missing a persistent checkpoint or recovery context; cannot safely auto-resume", 409, code=Code.EXECUTION_CHECKPOINT)
                 policy = scheduling_policy(agent["role"])
                 recovery = work.get("recovery", {})
                 intent = recovery.get("pending")
-                repair = None
                 if not intent:
                     # Decision-level failures consume one attempt (persisted by
                     # the handler below after this transaction rolls back);
@@ -328,71 +329,39 @@ class QueueScheduler:
                         if parent := parent_block(store, db, agent, work, agent["role"]["budget"]["output_tokens"]):
                             raise parent
                         allocate(store, db, agent, work, requested=(state['task']['limits'].get('max_tokens') or 0) + 1)
-                    if acceptance_repair:
-                        # Acceptance repair is two-phase: the recommendation is an
-                        # LLM call and must run outside the service lock. Phase 1
-                        # only captures the inputs; nothing is mutated here.
-                        if parent := parent_block(store, db, agent, work, agent['role']['budget']['output_tokens']):
-                            raise parent
-                        from copy import deepcopy
-
-                        repair = dict(state=deepcopy(state), report=recovery_report,
-                                      generation=agent['generation'], run_id=run['id'], goal_revision=goal['revision'], reason=reason)
-                    elif (not block and run.get('stop_code') != 'TOKEN_BUDGET_EXCEEDED'
+                    if (not block and run.get('stop_code') != 'TOKEN_BUDGET_EXCEEDED'
                           and (run.get('failure') or {}).get('code') != 'TOKEN_BUDGET_EXCEEDED'
                           and not legacy and run.get("stop_code") != "ACTIVE_TIME_BUDGET_EXCEEDED"
                           and not (recovery_report and recovery_report['mode'] == 'resume')):
                         raise _Decision(f"Cannot auto-recover: {reason or work.get('blocked_reason') or state['task']['state']}; check the original Session")
                     elif not block and (parent := parent_block(store, db, agent, work, agent["role"]["budget"]["output_tokens"])):
                         raise parent
-                    if repair is None:
-                        intent = dict(id=new_id("schedule_resume"), run_id=run["id"], reason=reason, report=recovery_report)
-                        work["recovery"] = dict(recovery, attempts=recovery.get("attempts", 0) + 1, pending=intent)
-                        store.put(db, "agent_work_packages", work)
-                        store.event(db, aid, "schedule.recovery.requested", dict(work_package_id=wid, **intent))
-                if repair is None:
-                    if intent["run_id"] != run["id"]:
-                        raise ServiceError("The recovery intent does not match the current run; check the execution history", 409)
-                    state["task"]["limits"].update(
-                        max_duration_seconds=max(3600, state["task"]["limits"]["max_duration_seconds"]), max_tokens=None
-                    )
-                    if run["state"] == "failed":
-                        run["time_budget_start_seconds"] = run.get("active_seconds", 0)
-                    service.store.append(db, state, "agent.schedule.limits", dict(work_package_id=wid, **state["task"]["limits"]), command_id=intent["id"])
-                    work.update(state="blocked", blocked_reason=None, blocker=None)
-                    if work.get("slice"):
-                        work["slice"]["phase"] = "retired"
+                    intent = dict(id=new_id("schedule_resume"), run_id=run["id"], reason=reason, report=recovery_report)
+                    work["recovery"] = dict(recovery, attempts=recovery.get("attempts", 0) + 1, pending=intent)
                     store.put(db, "agent_work_packages", work)
-                    if goal["state"] == "blocked":
-                        goal.update(state="active", revision=goal["revision"] + 1)
-                        store.put(db, "agent_goals", goal)
-                    db.execute("UPDATE agent_sessions SET work_package_id=? WHERE session_id=?", (wid, sid))
-                    service.store._save(db, state)
-            if repair is not None:
-                intent = self._repair(aid, wid, sid, repair)
-                if intent.get('kind') == 'plan_revision':
-                    return
+                    store.event(db, aid, "schedule.recovery.requested", dict(work_package_id=wid, **intent))
+                if intent["run_id"] != run["id"]:
+                    raise ServiceError("The recovery intent does not match the current run; check the execution history", 409)
+                state["task"]["limits"].update(
+                    max_duration_seconds=max(3600, state["task"]["limits"]["max_duration_seconds"]), max_tokens=None
+                )
+                if run["state"] == "failed":
+                    run["time_budget_start_seconds"] = run.get("active_seconds", 0)
+                service.store.append(db, state, "agent.schedule.limits", dict(work_package_id=wid, **state["task"]["limits"]), command_id=intent["id"])
+                work.update(state="blocked", blocked_reason=None, blocker=None)
+                if work.get("slice"):
+                    work["slice"]["phase"] = "retired"
+                store.put(db, "agent_work_packages", work)
+                if goal["state"] == "blocked":
+                    goal.update(state="active", revision=goal["revision"] + 1)
+                    store.put(db, "agent_goals", goal)
+                db.execute("UPDATE agent_sessions SET work_package_id=? WHERE session_id=?", (wid, sid))
+                service.store._save(db, state)
             with service.lock:
-                if intent.get("kind") in {"restart", "extend_tools"}:
-                    from loom.tasks.recovery import assess
+                from loom.autonomy.context import build_snapshot
 
-                    latest_state = service.store.snapshot(sid)
-                    latest_report = assess(latest_state)
-                    if ((latest_state.get('control') or {}).get('command_id') or not latest_report
-                            or latest_report['source_key'] != intent['report']['source_key']):
-                        raise ServiceError('State changed before the reassembly commit; keeping the current Session', 409, code=Code.EXECUTION_CONTRACT)
-                    service.submit(
-                        sid,
-                        dict(command_id=intent["id"], type="resume" if intent["kind"] == "extend_tools" else "restart_task",
-                             expected_task_revision=intent['task_revision'],
-                             payload={} if intent["kind"] == "extend_tools" else
-                             {"task": intent.get("task") or {"task_spec": intent["task_spec"]}, "reason": intent.get("reason") or ""}),
-                    )
-                else:
-                    from loom.autonomy.context import build_snapshot
-
-                    build_snapshot(store, aid, binding=state["autonomy"], session_id=sid, run_id=run["id"], purpose="schedule_resume")
-                    service.submit(sid, dict(command_id=intent["id"], type="resume", payload={}))
+                build_snapshot(store, aid, binding=state["autonomy"], session_id=sid, run_id=run["id"], purpose="schedule_resume")
+                service.submit(sid, dict(command_id=intent["id"], type="resume", payload={}))
                 with store.sessions.transaction() as db:
                     work = store.get(db, "agent_work_packages", wid, aid)
                     work["recovery"]["pending"] = None
@@ -419,131 +388,5 @@ class QueueScheduler:
                 if pending and not db.execute('SELECT 1 FROM commands WHERE id=?', (pending['id'],)).fetchone():
                     current['recovery']['pending'] = None
                     store.put(db, 'agent_work_packages', current)
-                    if current.get('session_id'):
-                        session = store.sessions._load(db, current['session_id'])
-                        if (session.get('pending_reassembly') or {}).get('command_id') == pending['id']:
-                            session.pop('pending_reassembly', None)
-                            store.sessions._save(db, session)
                     store.event(db, aid, 'schedule.recovery.invalidated', dict(work_package_id=wid, command_id=pending['id']))
             raise
-
-    def _repair(self, aid, wid, sid, repair):
-        """Prepare outside locks, then compare the exact inputs before committing."""
-        with self.store.sessions.read() as db:
-            work = self.store.get(db, "agent_work_packages", wid, aid)
-        if work.get("engine_version") == 2:
-            from loom.autonomy.planning import wake
-            from loom.autonomy.stages import planning_state
-            from loom.tasks.recovery import assess
-
-            with self.service.lock, self.store.sessions.transaction() as db:
-                agent = self.store.get(db, "agents", aid)
-                work = self.store.get(db, "agent_work_packages", wid, aid)
-                goal = self.store.get(db, 'agent_goals', work['goal_id'], aid)
-                session = self.store.sessions._load(db, sid)
-                from loom.service.failures import failure_details
-
-                current_report = assess(session, failure=failure_details(db, session))
-                if (agent['generation'] != repair['generation'] or (session.get('run') or {}).get('id') != repair['run_id']
-                        or session['task']['state'] not in {'paused', 'failed'} or not current_report
-                        or current_report['source_key'] != repair['report']['source_key']
-                        or goal['revision'] != repair['goal_revision'] or goal.get('source_changed')
-                        or agent['state'] != 'enabled' or not runnable(self.store, db, agent, goal)
-                        or not sources_ready(self.store, db, agent, goal) or work.get('superseded_contract')):
-                    raise ServiceError('The contract or execution changed during recovery', 409, code=Code.EXECUTION_CONTRACT)
-                link = db.execute('SELECT * FROM agent_sessions WHERE session_id=? AND agent_id=?', (sid, aid)).fetchone()
-                if (not link or link['taken_over'] or link['work_package_id'] not in {None, wid}
-                        or session.get('autonomy', {}).get('work_package_id') != wid):
-                    raise ServiceError('Session ownership changed during recovery', 409, code=Code.SESSION_OWNERSHIP)
-                if (sid in self.service.active or session.get('workspace_blocked')
-                        or (session.get('input_request') or {}).get('state') == 'pending'
-                        or db.execute("SELECT 1 FROM operations WHERE session_id=? AND json_extract(body,'$.status')='started' "
-                                      "AND json_extract(body,'$.effect_kind')='side_effecting'", (sid,)).fetchone()):
-                    raise ServiceError('Resolve pending execution results before revising', 409, code=Code.EXECUTION_INPUT)
-                from loom.autonomy.acceptance import objective_view
-
-                objective = objective_view(agent, next(o for o in agent["role"]["long_term_objectives"] if o["id"] == work["objective_id"]))
-                state = planning_state(self.store, db, agent, objective)
-                fingerprint = repair['report']['source_key']
-                if fingerprint in state.get('repair_fingerprints', []):
-                    raise ServiceError("This execution gap already requested a plan revision; provide new input", 409, code=Code.EXECUTION_CONTRACT)
-                if state['no_progress'] >= objective['stage_planning']['max_replans_without_progress']:
-                    raise ServiceError("Plan revision limit reached; provide new input", 409, code=Code.RECOVERY_EXHAUSTED)
-                state.setdefault('repair_fingerprints', []).append(fingerprint)
-                state['answers'].append(dict(type='execution_gap', producer='host', report=repair['report']))
-                state.update(revision_requested=True, last_input=None, next_review_at='', no_progress=state['no_progress'] + 1,
-                             revision=state['revision'] + 1)
-                self.store.put(db, 'agent_objective_planning', state)
-                wake(self.store, agent)
-                self.store.put(db, 'agents', agent)
-            return dict(kind='plan_revision')
-        from loom.autonomy.reassembly import build
-        from loom.tasks.recovery import assess
-
-        store, service = self.store, self.service
-        try:
-            prepared = build(service, repair['state'], repair['report'])
-        except Exception as exc:
-            if isinstance(exc, ServiceError) and exc.code == 'AGENT_BUDGET':
-                # The reviewer can reserve more than the preliminary estimate.
-                # A denied call is a budget premise, not a failed execution try.
-                with store.sessions.transaction() as db:
-                    work = store.get(db, 'agent_work_packages', wid, aid)
-                    work.setdefault('recovery', {})['last_failure'] = dict(error_code='AGENT_BUDGET', recovery=repair['report'])
-                    store.put(db, 'agent_work_packages', work)
-                denial = ServiceError(str(exc), 409, code=Code.EXECUTION_BUDGET)
-                denial.details = getattr(exc, 'budget_block', None) or {}
-                raise denial from exc
-            raise _Decision(f"Failed to prepare the recovery configuration: {exc}", details=dict(recovery=repair['report'], error_code=getattr(exc, 'code', 'REASSEMBLY_FAILED'))) from exc
-        with service.lock, store.sessions.transaction() as db:
-            agent = store.get(db, 'agents', aid)
-            work = store.get(db, 'agent_work_packages', wid, aid)
-            goal = store.get(db, 'agent_goals', work['goal_id'], aid)
-            state = store.sessions._load(db, sid)
-            run = state.get('run') or {}
-            current_report = assess(state)
-            if (agent['generation'] != repair['generation'] or run.get('id') != repair['run_id']
-                    or state['task']['state'] not in {'paused', 'failed'} or not current_report
-                    or current_report['source_key'] != repair['report']['source_key']
-                    or goal['revision'] != repair['goal_revision'] or goal.get('source_changed')
-                    or agent['state'] != 'enabled' or goal['state'] in {'paused', 'cancelled', 'superseded', 'completed'}
-                    or not runnable(store, db, agent, goal) or not sources_ready(store, db, agent, goal)):
-                raise ServiceError('The contract or state changed during recovery preparation; this configuration was not applied', 409, code=Code.EXECUTION_CONTRACT)
-            link = db.execute('SELECT * FROM agent_sessions WHERE session_id=? AND agent_id=?', (sid, aid)).fetchone()
-            if (not link or link['taken_over'] or link['work_package_id'] not in {None, wid}
-                    or state.get('autonomy', {}).get('work_package_id') != wid):
-                raise ServiceError('Session ownership changed during recovery', 409, code=Code.SESSION_OWNERSHIP)
-            if sid in service.active or state.get('workspace_blocked'):
-                raise ServiceError('Session still has an active execution; waiting for it to exit', 409, code=Code.EXECUTION_BUSY)
-            if (state.get('control') or {}).get('command_id'):
-                raise ServiceError('Session was taken under manual control during recovery', 409, code=Code.MANUAL_PAUSE)
-            if ((state.get('input_request') or {}).get('state') == 'pending' or db.execute(
-                    "SELECT 1 FROM operations WHERE session_id=? AND json_extract(body,'$.status')='started' "
-                    "AND json_extract(body,'$.effect_kind')='side_effecting' LIMIT 1", (sid,)).fetchone()):
-                raise ServiceError('There are unconfirmed results that must be verified first', 409, code=Code.EXECUTION_INPUT)
-            recovery = work.get('recovery') or {}
-            from loom.tasks.workspace_probe import digest
-
-            if prepared.get('kind') != 'extend_tools':
-                prepared['task']['limits'] = dict(state['task']['limits'], max_duration_seconds=3600,
-                    max_tokens=None)
-            prepared['report']['result_key'] = digest(prepared['task'])
-            intent = dict(id=new_id('schedule_resume'), run_id=run['id'], reason=repair['reason'] or 'Structured task recovery',
-                          kind=prepared.get('kind', 'restart'), task=prepared['task'], report=prepared['report'], task_revision=state['task']['revision'])
-            context = prepared['context']
-            context['command_id'] = intent['id']
-            context['source_run_id'] = run['id']
-            context['contract_key'] = state['autonomy'].get('acceptance_contract')
-            context['task_key'] = prepared['report']['result_key']
-            state['pending_reassembly'] = context
-            store.sessions._save(db, state)
-            work['recovery'] = {**recovery, 'attempts': recovery.get('attempts', 0) + 1, 'pending': intent,
-                                'history': [*recovery.get('history', []), intent]}
-            work.update(state='blocked', blocked_reason=None, blocker=None)
-            store.put(db, 'agent_work_packages', work)
-            store.event(db, aid, 'schedule.recovery.requested', dict(work_package_id=wid, **intent))
-            if goal['state'] == 'blocked':
-                goal.update(state='active', revision=goal['revision'] + 1)
-                store.put(db, 'agent_goals', goal)
-            db.execute('UPDATE agent_sessions SET work_package_id=? WHERE session_id=?', (wid, sid))
-        return intent

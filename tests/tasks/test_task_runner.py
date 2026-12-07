@@ -1220,6 +1220,6 @@ def test_run_generic_task_merges_harness_request_options_without_changing_provid
             "model": "fixed-model",
             "base_url": "https://provider.invalid/v1",
             "request_options": {"enable_thinking": True, "thinking_budget": 1024},
-            "tool_names": ("read_file", "revise_acceptance_plan"),
+            "tool_names": ("read_file", "request_success_revision", "revise_verification_methods"),
         }
     ]

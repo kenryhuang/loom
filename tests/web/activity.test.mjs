@@ -13,8 +13,8 @@ const tick = () => new Promise((resolve) => setTimeout(resolve, 10));
 test("acceptance feedback displays repair progress and groups replay by feedback identity", async () => {
   const {presentAcceptance, acceptanceDescriptor, isAcceptanceRound} = await import("../../src/loom/web/assets/activity/acceptance.mjs");
   const acceptance = {state: "needs_repair", attempts: 1, reason: "Source evidence missing",
-    plan: {criteria: [{id: "source", description: "Verify source"}]},
-    results: [{criterion_id: "source", status: "blocked", reason: "Read source"}],
+    contract: {requirements: [{id: "source", description: "Verify source"}]},
+    results: [{requirement_id: "source", status: "undetermined", reason: "Read source"}],
     decision: {outcome: "repair", reason_code: "ACCEPTANCE_REPAIR_REQUIRED"},
     feedback: {id: "feedback-1", state: "applied", repair_round: 1, repair_limit: 2}};
   const row = presentAcceptance({data: {acceptance}});
@@ -134,8 +134,8 @@ test('stream progress restores truncated snapshot offsets and survives replay an
 });
 
 const evidenceArtifact = () => ({
-  goal: {objective: "Check planetary orbital speeds", requirements: [{description: "Explain deviations"}]},
-  plan: {criteria: [{id: "speed", description: "Compare orbital speeds with real values", verifier: "semantic", scope: ["src/data/planets.ts"]}]},
+  assessment: {results: [{requirement_id: "speed", status: "satisfied", reason: "Check planetary orbital speeds"}], issues: []},
+  contract: {requirements: [{id: "speed", description: "Compare orbital speeds with real values", verifier: "semantic", scope: ["src/data/planets.ts"]}]},
   binding_before: {candidate: "internal-fingerprint"},
   evidence: [
     {id: "candidate", content: "# Orbital analysis\n\nEarth speed matches the expected value.", sha256: "internal-digest"},
@@ -218,7 +218,7 @@ test('browser evidence events hydrate through the normal authenticated artifact 
 test("verification artifacts lazily load readable goals, criteria, answers and actual tool output", async () => {
   const loaded = [];
   const {dom, root, feed} = setup({loadArtifact: async digest => {loaded.push(digest); return evidenceArtifact();}});
-  feed.append(event(1, "artifact.created", {artifact: {kind: "verification_evidence", sha256: "proof", relative_path: "artifacts/proof.json"}}));
+  feed.append(event(1, "artifact.created", {artifact: {kind: "business_assessment", sha256: "proof", relative_path: "artifacts/proof.json"}}));
   assert.equal(loaded.length, 0);
   assert.match(root.querySelector(".activity-title").textContent, /Verification evidence saved/);
   feed.toggleAll();
@@ -243,7 +243,7 @@ test("verification evidence dialogs use the same readable content and keep raw r
   assert.equal(view.querySelector("details").open, false);
   assert.doesNotMatch(view.textContent, /internal-fingerprint/);
   assert.equal(renderVerificationArtifact({report: "Ordinary report"}), null);
-  const check = renderVerificationArtifact({criterion: {description: "Tests pass", verifier: "command", scope: []}, result: {status: "failed", reason: "Exit code 1"}, detail: {stderr: "Assertion failed"}});
+  const check = renderVerificationArtifact({contract: {requirements: [{description: "Tests pass"}]}, assessment: {results: [{status: "violated", reason: "Exit code 1"}]}, evidence: []});
   assert.match(check.textContent, /Tests pass/);
   assert.match(check.textContent, /Exit code 1/);
   dom.window.close();
@@ -251,20 +251,20 @@ test("verification evidence dialogs use the same readable content and keep raw r
 
 test("proposed acceptance plans show descriptions, scopes and checks instead of snapshot metadata", async () => {
   const {dom, root, feed} = setup();
-  feed.append(event(1, "acceptance.plan.proposed", {
+  feed.append(event(1, "acceptance.definition.proposed", {
     trace_id: "hidden-trace", at: "hidden-time", goal_digest: "hidden-digest",
-    acceptance: {reason: "Preparing plan", plan: {criteria: [{description: "Old criterion"}]}},
-    proposal: {criteria: [
+    acceptance: {reason: "Preparing plan", contract: {requirements: [{description: "Old criterion"}]}},
+    proposal: {requirements: [
       {id: "planet-data-review", description: "Examine the default planetary orbital parameters <script>bad()</script>",
         scope: ["src/data/planets.ts"], verifier: "semantic", check: {}},
       {id: "tests", description: "Orbital regression tests pass", scope: ["tests/orbit.test.ts"], verifier: "command",
         check: {input: {argv: ["npm", "test"]}}},
-    ], unresolved_requirements: ["Real-world source still needed"]},
+    ], issues: ["Real-world source still needed"]},
   }));
   feed.toggleAll();
   await tick();
   const content = root.querySelector(".activity-content");
-  assert.match(root.querySelector(".activity-title").textContent, /Proposed acceptance plan/);
+  assert.match(root.querySelector(".activity-title").textContent, /Proposed success definition/);
   assert.match(content.textContent, /Examine the default planetary orbital parameters/);
   assert.match(content.textContent, /Scope: src\/data\/planets.ts/);
   assert.match(content.textContent, /Review the result and supporting evidence/);

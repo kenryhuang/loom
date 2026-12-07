@@ -4,7 +4,8 @@ from rich.text import Text
 from textual.widgets import Static
 
 LABELS = {"not_ready": "Ready to work", "verifying": "Verifying", "passed": "Passed",
-          "needs_repair": "Needs repair", "blocked": "Blocked"}
+          "needs_repair": "Result needs repair", "blocked": "Blocked", "definition_blocked": "Definition needs clarification",
+          "awaiting_evidence": "Waiting for evidence", "verifier_error": "Verifier unavailable"}
 
 
 ROUND_EVENTS = {"acceptance.verifying", "verification.started", "verification.completed", "acceptance.gate.passed", "acceptance.gate.blocked",
@@ -15,13 +16,13 @@ ROUND_EVENTS = {"acceptance.verifying", "verification.started", "verification.co
 
 def progress_text(value):
     if value.get('state') == 'passed':
-        return 'All required checks and goal review passed'
+        return 'Frozen business requirements satisfied'
     current = (value.get('verification_progress') or {}).get('current') or {}
     stage = current.get('stage')
-    ids = current.get('criterion_ids', [])
-    names = {c['id']: c['description'] for c in (value.get('plan') or {}).get('criteria', [])}
+    ids = current.get('requirement_ids', [])
+    names = {c['id']: c['description'] for c in (value.get('contract') or {}).get('requirements', [])}
     target = '; '.join('Overall goal' if i == 'goal' else names.get(i, i) for i in ids)
-    label = {'select_evidence': 'Selecting evidence', 'verify_page': 'Inspecting evidence',
+    label = {'select_evidence': 'Selecting evidence', 'observe_evidence': 'Inspecting evidence',
              'verify': 'Checking goal coverage and consistency' if 'goal' in ids else 'Judging requirements',
              'check': 'Running check'}.get(stage, '')
     if not label:
@@ -35,10 +36,11 @@ def progress_text(value):
 
 
 def round_summary(value):
-    criteria = (value.get("plan") or {}).get("criteria", [])
-    results = {r["criterion_id"]: r for r in value.get("results", [])}
-    passed = sum(results.get(c["id"], {}).get("status") == "passed" for c in criteria)
-    failed = value["state"] in {"blocked", "needs_repair"} or any(r["status"] in {"failed", "blocked"} for r in results.values())
+    criteria = (value.get("contract") or {}).get("requirements", [])
+    results = {r["requirement_id"]: r for r in value.get("results", [])}
+    passed = sum(results.get(c["id"], {}).get("status") == "satisfied" for c in criteria)
+    failed = (value["state"] in {"blocked", "needs_repair", "definition_blocked", "awaiting_evidence", "verifier_error"}
+              or any(r["status"] == "violated" for r in results.values()))
     title = "Acceptance passed" if value["state"] == "passed" else "Acceptance needs attention" if failed else "Verifying acceptance"
     not_run = bool(criteria) and not any(c["id"] in results for c in criteria)
     if failed and not_run:
@@ -49,13 +51,13 @@ def round_summary(value):
 
 
 def round_details(value):
-    results = {r["criterion_id"]: r for r in value.get("results", [])}
+    results = {r["requirement_id"]: r for r in value.get("results", [])}
     lines = [value.get("reason", ""), progress_text(value)]
     if budget := value.get('budget'):
         lines.append(f"Acceptance budget: {budget['model_calls']}/{budget['max_model_calls']} model calls · "
                      f"{budget['elapsed_seconds']:.1f}/{budget['max_seconds']}s · "
                      f"{budget['failed_attempts']}/{budget['max_failed_attempts']} failed candidates")
-    for criterion in (value.get("plan") or {}).get("criteria", []):
+    for criterion in (value.get("contract") or {}).get("requirements", []):
         result = results.get(criterion["id"], {})
         lines.append(f"[{result.get('status', 'pending')}] {criterion['description']}")
         if result.get("reason"):
@@ -66,8 +68,8 @@ def round_details(value):
             lines.append("  Evidence artifact: " + result["artifact"]["sha256"])
         if result.get("visual_evidence", {}).get("sha256"):
             lines.append("  Browser screenshots: " + result["visual_evidence"]["sha256"] + " (open the evidence in Web)")
-    for requirement in (value.get("plan") or {}).get("unresolved_requirements", []):
-        lines.append("[unresolved] " + requirement)
+    for requirement in value.get("issues", []):
+        lines.append("[" + requirement["kind"] + "] " + requirement["reason"])
     return "\n".join(lines)
 
 
@@ -118,10 +120,10 @@ class AcceptancePanel(Static):
         if not value:
             self.update(Text("Acceptance · Automatic · Plan prepared before execution; checks run before completion"))
             return
-        criteria = (value.get("plan") or {}).get("criteria", [])
-        results = {r["criterion_id"]: r for r in value.get("results", [])}
-        passed = sum(results.get(c["id"], {}).get("status") == "passed" for c in criteria)
-        label = "Preparing plan" if value["state"] == "not_ready" and not value.get("plan") else LABELS.get(value["state"], value["state"])
+        criteria = (value.get("contract") or {}).get("requirements", [])
+        results = {r["requirement_id"]: r for r in value.get("results", [])}
+        passed = sum(results.get(c["id"], {}).get("status") == "satisfied" for c in criteria)
+        label = "Defining success" if value["state"] == "not_ready" and not value.get("plan") else LABELS.get(value["state"], value["state"])
         progress = f"{passed}/{len(criteria)} checks passed" if criteria else "Criteria pending"
         if criteria and not any(c["id"] in results for c in criteria):
             progress = f"{len(criteria)} checks pending · No results yet"
@@ -135,8 +137,8 @@ class AcceptancePanel(Static):
         for criterion in criteria:
             result = results.get(criterion["id"], {})
             lines.append(f"[{result.get('status', 'pending')}] {criterion['description']}")
-            if result.get("reason") and result.get("status") in {"failed", "blocked", "stale"}:
+            if result.get("reason") and result.get("status") in {"violated", "undetermined", "not_evaluated"}:
                 lines.append("  " + result["reason"])
-        for requirement in (value.get("plan") or {}).get("unresolved_requirements", []):
-            lines.append("[unresolved] " + requirement)
+        for requirement in value.get("issues", []):
+            lines.append("[" + requirement["kind"] + "] " + requirement["reason"])
         self.update(Text("\n".join(lines)))

@@ -228,11 +228,10 @@ class AgentSupervisor:
                         roadmap_id=goal.get("roadmap_id"),
                         objective_id=goal["long_term_objective_id"],
                     )
-                    from loom.autonomy.acceptance import inherit, initialize
+                    from loom.autonomy.acceptance import inherit
 
-                    initialize(work)
-                    if order == len(proposal) - 1:
-                        inherit(work, goal["acceptance_criteria"])
+                    work.update(acceptance_criteria=[], contract_revision=1)
+                    inherit(work, [c for c in goal['acceptance_criteria'] if c['id'] in item.get('requirement_refs', [])])
                     self.store.put(db, "agent_work_packages", work)
                     db.execute("INSERT INTO agent_outbox VALUES(?,?,?,?,?)", (wid, aid, "dispatch", "pending", canonical(work)))
                     refs.append(wid)

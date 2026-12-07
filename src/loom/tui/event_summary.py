@@ -48,10 +48,10 @@ def summarize_event(event: TuiEvent) -> EventSummary | None:
         value = event.data.get("acceptance", {})
         title = {
             "workspace.probed": "Workspace inspected",
-            "acceptance.plan.accepted": "Acceptance plan ready",
-            "acceptance.plan.revised": "Acceptance plan revised",
-            "acceptance.plan.rejected": "Invalid acceptance proposal",
-            "acceptance.plan.repairing": "Correcting acceptance plan",
+            "acceptance.contract.frozen": "Acceptance plan ready",
+            "acceptance.methods.revised": "Acceptance plan revised",
+            "acceptance.definition.rejected": "Invalid acceptance proposal",
+            "acceptance.definition.repairing": "Correcting acceptance plan",
             "verification.started": "Verifying",
             "verification.completed": "Verification result",
             "acceptance.gate.passed": "Acceptance passed",

@@ -41,7 +41,7 @@ def decide(controller, *, origin="completion", completion_id=None):
     assessment_id = "assessment:" + digest({"binding": binding, "sequence": data.get("verification_sequence", 0),
                                            "generation": data.get("budget_generation", 0)})
     completion_id = completion_id or assessment_id.replace("assessment:", "completion:")
-    blockers = deepcopy([r for r in data["results"] if r["status"] != "passed" and not r.get("deferred")])
+    blockers = deepcopy([r for r in data["results"] if r["status"] != "satisfied" and not r.get("deferred")])
     feedback = data.get("feedback")
     outcome, code, reason = "pause", data.get("cause_code") or "ACCEPTANCE_BLOCKED", data["reason"]
     if binding.get("unavailable"):
@@ -51,39 +51,28 @@ def decide(controller, *, origin="completion", completion_id=None):
     elif data.get("cause_code"):
         pass
     elif data["state"] == "passed":
-        outcome, code = "accept", "ACCEPTANCE_PASSED"
+        current = controller.fingerprint(data.get('candidate') or '')
+        if controller.applicable(data.get('candidate') or '') or controller._completion_receipt == current:
+            outcome, code = "accept", "ACCEPTANCE_PASSED"
+        else:
+            code, reason = 'ACCEPTANCE_SOURCE_CHANGED', 'The passing assessment no longer matches the candidate or evidence'
     elif data["model_calls"] >= controller.config["max_model_calls"] or data["elapsed_seconds"] >= controller.config["max_seconds"]:
         code = "ACCEPTANCE_BUDGET_EXHAUSTED"
         reason = (f"Acceptance budget exhausted: model calls {data['model_calls']}/{controller.config['max_model_calls']}; "
                   f"seconds {data['elapsed_seconds']:.1f}/{controller.config['max_seconds']}")
     else:
-        gaps = []
-        criteria = {c["id"]: c for c in ((data.get("plan") or {}).get("criteria") or []) if isinstance(c, dict)}
-        for row in blockers:
-            criterion = criteria.get(row.get("criterion_id"), {})
-            # Only an artifact check defines a deliverable path. Cache scopes
-            # describe dependencies and cannot select a repair action.
-            scope = [criterion["check"]["path"]] if criterion.get("verifier") == "artifact" else []
-            gap = row.get("gap") or {"kind": "deliverable_mismatch" if row["status"] == "failed" else "unknown",
-                                      "targets": [dict(kind="workspace_path", value=p) for p in scope][:32],
-                                      "required_fact": row.get("reason", ""),
-                                      "suggested_action": ("Restore or produce the deliverable at: " + ", ".join(scope)) if scope else ""}
-            gaps.append({"criterion_id": row["criterion_id"], "status": row["status"], **gap})
-        # Parked requirements are solvable until bounded repair proves otherwise: the solver
-        # may produce the evidence or repair the plan before the pause reaches a human.
-        unresolved = [u for u in ((data.get("plan") or {}).get("unresolved_requirements") or [])
-                      if isinstance(u, str) and u.strip()]
-        unresolved_driven = not gaps and bool(unresolved)
-        if unresolved_driven:
-            gaps = [_unresolved_gap(requirement, index) for index, requirement in enumerate(unresolved)]
-        kinds = {g["kind"] for g in gaps}
-        if "verification_method" in kinds:
-            code = "ACCEPTANCE_CONTRACT_INVALID"
-            reason = "Verification method needs an owner-issued contract revision: " + data["reason"]
-        elif "external_dependency" in kinds:
-            code = "ACCEPTANCE_EXTERNAL_DEPENDENCY"
-        elif not gaps or kinds & {"unknown", "insufficient_evidence_view"}:
-            code = "ACCEPTANCE_EVIDENCE_VIEW" if "insufficient_evidence_view" in kinds else "ACCEPTANCE_UNKNOWN_GAP"
+        kinds = {i['kind'] for i in data.get('issues', [])}
+        gaps = [{"criterion_id": rid, "status": "violated", "kind": "business_violation",
+                 "targets": issue['targets'], "required_fact": issue['required_fact'], "suggested_action": issue['suggested_action']}
+                for issue in data.get('issues', []) if issue['kind'] == 'business_violation' for rid in issue['requirement_ids']]
+        if 'definition_issue' in kinds or data.get('lifecycle') != 'frozen':
+            code = 'ACCEPTANCE_DEFINITION'
+        elif 'evidence_unavailable' in kinds:
+            code = 'ACCEPTANCE_EVIDENCE_UNAVAILABLE'
+        elif 'method_issue' in kinds:
+            code = 'ACCEPTANCE_METHOD'
+        elif 'evidence_gap' in kinds or not gaps:
+            code = 'ACCEPTANCE_EVIDENCE_VIEW'
         elif not _capable(assembly, gaps):
             code = "ACCEPTANCE_CAPABILITY_UNAVAILABLE"
             missing = sorted({t['value'] for g in gaps for t in g.get('targets', [])
@@ -91,19 +80,10 @@ def decide(controller, *, origin="completion", completion_id=None):
             reason = 'Required execution capabilities are unavailable: ' + (', '.join(missing) or 'workflow feedback support')
         elif (feedback and feedback["state"] == "applied" and feedback["progress_baseline"] == binding
               and feedback.get("plan_revision") == data["revision"]):
-            if unresolved_driven:
-                code = "ACCEPTANCE_EXTERNAL_DEPENDENCY"
-                reason = "Repair attempts produced no new evidence; requirements need human review: " + "; ".join(unresolved)
-            else:
-                code = "ACCEPTANCE_NO_PROGRESS"
-                reason = "Acceptance repair produced no new relevant evidence or candidate; unresolved: " + data["reason"]
+            code = "ACCEPTANCE_NO_PROGRESS"
+            reason = "Business repair produced no new relevant evidence or candidate"
         elif not controller.can_repair():
-            if unresolved_driven:
-                code = "ACCEPTANCE_EXTERNAL_DEPENDENCY"
-                reason = (f"Acceptance repair limit reached ({data.get('repair_rounds', 0)}/{controller.config['max_repairs']} repair rounds); "
-                          "requirements need human review: " + "; ".join(unresolved))
-            else:
-                code, reason = "ACCEPTANCE_REPAIR_LIMIT", controller.repair_limit_reason()
+            code, reason = "ACCEPTANCE_REPAIR_LIMIT", controller.repair_limit_reason()
         else:
             outcome, code = "repair", "ACCEPTANCE_REPAIR_REQUIRED"
             feedback_id = "feedback:" + digest({"assessment": assessment_id, "gaps": gaps})
@@ -117,7 +97,7 @@ def decide(controller, *, origin="completion", completion_id=None):
                     "goal_digest": data["goal_digest"], "task_episode_id": assembly.request.metadata.get("task_episode_id"),
                     "plan_revision": data["revision"], "candidate_ref": assembly.publish_artifact({"candidate": data["candidate"]}, "candidate"),
                     "evidence_manifest_ref": data.get("evidence_manifest_ref"), "gaps": gaps,
-                    "unresolved_requirements": list((data.get("plan") or {}).get("unresolved_requirements") or []),
+                    "contract_digest": data["contract"]["digest"],
                     "prior_attempts_ref": list(data.get("feedback_history", [])), "progress_baseline": binding,
                     "repair_round": data.get("repair_rounds", 0) + 1, "repair_limit": controller.config["max_repairs"],
                     "state": "pending", "origin": origin,
@@ -126,14 +106,6 @@ def decide(controller, *, origin="completion", completion_id=None):
                                   (data.get("feedback") or {}).get("id"), blockers, binding, public_budget(controller))
     data["decision"] = decision.snapshot()
     return decision
-
-
-def _unresolved_gap(requirement, index):
-    return {"criterion_id": f"unresolved:{index + 1}", "status": "blocked", "kind": "missing_evidence", "targets": [],
-            "required_fact": requirement,
-            "suggested_action": "Produce the missing evidence in the workspace (locate or reconstruct it), or convert the "
-                                "requirement into an explicit verifiable criterion with revise_acceptance_plan; keep it "
-                                "unresolved only when it genuinely requires human judgment"}
 
 
 def _capable(assembly, gaps):

@@ -91,7 +91,7 @@ class DynamicWorkflowPolicy:
         if node and "allowed_tools" in node["executor_config"]:
             # Completion is a workflow control, like revising acceptance; a
             # restriction on work tools must not strand the final node.
-            controls = {"revise_acceptance_plan", "finish"}
+            controls = {"revise_verification_methods", "request_success_revision", "finish"}
             if any(ref.id == "record_context_notes" for ref in refs):
                 controls.update({"record_context_notes", "read_artifact"})
             refs = tuple(ref for ref in refs if ref.id in node["executor_config"]["allowed_tools"] or ref.id in controls)
@@ -334,6 +334,7 @@ class DynamicWorkflowPolicy:
                         if directive.get("control"):
                             return ok(self._node_result(prompt, runtime, None, directive["control"]["kind"]))
                         if directive.get("inputs"):
+                            await self.apply_success_guidance(directive['inputs'], runtime)
                             guidance = "\n".join(item["content"] for item in directive["inputs"])
                             prompt = replace(prompt, goal=replace(prompt.goal, objective=f"{prompt.goal.objective}\n\nUser guidance:\n{guidance}"))
                             cp["context"] = prompt

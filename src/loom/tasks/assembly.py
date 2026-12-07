@@ -109,10 +109,10 @@ def normalize_task_spec(spec=None, *, workspace=None, plan_mode="auto"):
     # A paginated allocation includes many separately bounded model requests;
     # its total time may exceed the old 100,000-second configuration ceiling.
     acceptance_maxima = {"max_output_tokens": ACCEPTANCE_DEFAULTS["max_output_tokens"], "max_seconds": 365 * 24 * 3600}
-    if any(type(v) is not int or v < (0 if k in {"max_checks", "max_repairs"} else 1)
+    if any(type(v) is not int or v < (0 if k in {"max_repairs"} else 1)
            or v > acceptance_maxima.get(k, 100000)
            for k, v in acceptance.items() if not (k == "max_prompt_chars" and v is None)):
-        raise ValueError("Acceptance limits must be bounded integers (only max_checks and max_repairs may be zero)")
+        raise ValueError("Acceptance limits must be bounded integers (only max_repairs may be zero)")
     return spec
 
 
@@ -319,6 +319,7 @@ class TaskAssembly:
         # Policies are supplied by trusted collection factories, never by model/task JSON.
         self.acceptance_policy = next((c.acceptance_policy for c in self.collections if hasattr(c, "acceptance_policy")), None)
         self.acceptance = AcceptanceController(self, self.spec.get("acceptance"))
+        self.workflow.apply_success_guidance = self.acceptance.apply_user_inputs
         self.acceptance_provider = None
         self.visual_provider = None
         self.browser = next((c for c in self.collections if c.manifest.plugin_id == "browser"), None)
@@ -340,7 +341,8 @@ class TaskAssembly:
         if execution is not None:
             execution.binding_effects = {name: binding.effect_kind for name, binding in self.bindings.items()}
             execution.binding_effects.update({ref.id: "service_control" for ref in self.workflow.tool_refs()})
-            execution.binding_effects["revise_acceptance_plan"] = "service_control"
+            execution.binding_effects["revise_verification_methods"] = "service_control"
+            execution.binding_effects["request_success_revision"] = "service_control"
             if review is not None:
                 execution.binding_effects["record_context_notes"] = "service_control"
             if self.memory:
@@ -474,10 +476,10 @@ class TaskAssembly:
         required = tuple(ref.id for ref in refs if ref.id not in memory_ids and (
             ref.id not in self.bindings or self.bindings[ref.id].placement == "control"))
         contract_tools = set((self.request.metadata.get("autonomy") or {}).get("required_tools", []))
-        contract_tools.update(t for c in (self.acceptance.data.get("plan") or {}).get("criteria", [])
+        contract_tools.update(t for c in (self.acceptance.data.get("plan") or {}).get("methods", [])
                               for t in c.get("required_tools", []))
         contract_tools.update(c.get("check", {}).get("tool_id")
-                              for c in (self.acceptance.data.get("plan") or {}).get("criteria", [])
+                              for c in (self.acceptance.data.get("plan") or {}).get("methods", [])
                               if c.get("verifier") == "tool_call")
         required = tuple(dict.fromkeys((*required, *(ref.id for ref in refs if ref.id in contract_tools))))
         if self.acceptance_policy:
@@ -499,6 +501,10 @@ class TaskAssembly:
 
             async def invoke(value, options=None, binding=binding, name=name):
                 value = thaw_json(value)
+                try:
+                    self.acceptance.require_frozen()
+                except ValueError as exc:
+                    return err(make_loom_error("ACCEPTANCE_DEFINITION", str(exc), retryable=False))
                 try:
                     validate_tool_input(binding.ref.input_schema, value)
                 except ValueError as exc:
@@ -614,14 +620,26 @@ class TaskAssembly:
             return ok(
                 Observation(
                     new_trace_id(),
-                    "revise_acceptance_plan",
+                    "revise_verification_methods",
                     result,
                     now_iso(),
                     metadata={"controlFlow": {"stepBoundary": True, "reason": "acceptance_revision"}},
                 )
             )
 
-        handlers["revise_acceptance_plan"] = revise_acceptance
+        handlers["revise_verification_methods"] = revise_acceptance
+
+        async def propose_definition(value, _options=None):
+            try:
+                await self.acceptance.propose_definition_revision(thaw_json(value), self._task_runtime)
+                result = dict(proposed=True, acceptance=self.acceptance.public())
+            except ValueError as exc:
+                result = dict(proposed=False, reason=str(exc))
+            return ok(Observation(new_trace_id(), 'request_success_revision', result, now_iso(),
+                                  metadata={'controlFlow': {'stepBoundary': True, 'reason': 'definition_revision_required'}}))
+
+        handlers['request_success_revision'] = propose_definition
+
         if self.memory:
             handlers.update(self.memory.handlers())
         if self.skills:
@@ -639,6 +657,16 @@ class TaskAssembly:
                     return await normal(value, options)
 
                 wrapped[name] = dispatch
+        # Workflow, memory and skill handlers are execution entry points too.
+        # Guard outside their wrappers so none can perform work before publication.
+        for name, handler in list(wrapped.items()):
+            async def frozen_entry(value, options=None, handler=handler):
+                try:
+                    self.acceptance.require_frozen()
+                except ValueError as exc:
+                    return err(make_loom_error("ACCEPTANCE_DEFINITION", str(exc), retryable=False))
+                return await handler(value, options)
+            wrapped[name] = frozen_entry
         return wrapped
 
     @staticmethod
@@ -669,7 +697,7 @@ class TaskAssembly:
             refs = (*refs, notes_tool_ref())
         if self.memory:
             required = set((self.request.metadata.get('autonomy') or {}).get('required_tools', []))
-            required.update(t for c in (self.acceptance.data.get('plan') or {}).get('criteria', [])
+            required.update(t for c in (self.acceptance.data.get('plan') or {}).get('methods', [])
                             for t in c.get('required_tools', []))
             force = bool(required & self.memory.allowed & self.available_tool_ids())
             refs = (*refs, *self.memory.refs(include_unavailable=force))
@@ -677,25 +705,30 @@ class TaskAssembly:
             refs = (*refs, *self.skills.refs())
         if self.agent_context:
             refs = (*refs, *self.agent_context.refs())
-        if (self.request.metadata.get("autonomy") or {}).get("engine_version") == 2:
-            return refs  # The plan owner controls the compiled acceptance contract.
         return (
             *refs,
             ToolRef(
-                "revise_acceptance_plan",
-                "Add task-specific acceptance checks discovered during execution. "
-                "Preserve existing criterion IDs, descriptions, required tools and concrete verifier/check assertions. "
-                "You may add checks or update cache scopes; changing concrete evidence requires a new task contract. "
-                "goal is host-owned and must be omitted.",
+                'request_success_revision',
+                'Propose an explicit success-definition correction for user review. This never approves or applies the change.',
+                input_schema={'type': 'object', 'properties': {
+                    'base_contract_digest': {'type': 'string'}, 'changes': {'type': 'string'}, 'reason': {'type': 'string'},
+                    'source_refs': {'type': 'array', 'items': {'type': 'string'}}},
+                    'required': ['base_contract_digest', 'changes', 'reason', 'source_refs'], 'additionalProperties': False},
+            ),
+            ToolRef(
+                "revise_verification_methods",
+                "Revise evidence methods while preserving the frozen success contract and evidence strength. "
+                "Cannot add, remove or edit business requirements. Include the current contract digest and method revision.",
                 input_schema={
                     "type": "object",
                     "properties": {
-                        "base_revision": {"type": "integer"},
+                        "base_contract_digest": {"type": "string"},
+                        "base_method_revision": {"type": "integer"},
                         "reason": {"type": "string"},
-                        "criteria": {"type": "array", "items": {"type": "object"}},
-                        "unresolved_requirements": {"type": "array", "items": {"type": "string"}},
+                        "methods": {"type": "array", "items": {"type": "object"}},
                     },
-                    "required": ["base_revision", "reason", "criteria"],
+                    "required": ["base_contract_digest", "base_method_revision", "reason", "methods"],
+                    "additionalProperties": False,
                 },
             ),
         )
@@ -750,39 +783,12 @@ class TaskAssembly:
                     self._verified_sources[source_url(url)] = artifact
 
     def completion_error(self):
-        if reason := self.output_error():
-            return reason
-        if self.acceptance.data["state"] != "passed":
-            return self.acceptance.data["reason"]
-        return self.output_error()
-
-    def output_error(self):
-        missing = set(self.required_source_urls) - self._verified_sources.keys()
-        if missing:
-            return "Task requires successful retrieval of source URLs: " + ", ".join(sorted(missing))
-        if any(o.get("require_verified_sources") for o in self.spec["outputs"]) and not self._verified_sources:
-            return "Final report requires source evidence from a successful retrieval tool"
-        if any(o.get("require_evidence_refs") for o in self.spec["outputs"]) and not self._evidence:
-            return "Final report requires evidence source references"
-        if self.workspace_report_required:
-            if not self._workspace_reports:
-                return "Save the complete analysis in the workspace using create_report with a relative path before finishing"
-            from loom.tasks.tools import _resolve_workspace_path
-
-            for path, report in self._workspace_reports.items():
-                resolved = _resolve_workspace_path(self.report_workspace, path)
-                if not resolved.ok:
-                    return f"Saved report path is no longer inside the workspace: {path}. Save it again using create_report"
-                try:
-                    current = hashlib.sha256(resolved.value.read_bytes()).hexdigest()
-                except OSError:
-                    return f"Saved report is unavailable: {path}. Save it again using create_report"
-                if current != report["sha256"]:
-                    return f"Saved report changed since create_report: {path}. Save its final content again using create_report"
+        if self.acceptance.data['state'] != 'passed':
+            return self.acceptance.data['reason']
         return None
 
     async def record_report_verification(self, runtime):
-        """Record the existing output gate's bounded oracle, without claiming the task goal passed."""
+        """Record a saved document observation separately from business acceptance."""
         if not self._workspace_reports or runtime.trace_sink is None:
             return
         from loom.evaluation.verification_receipts import artifact_boundary, capture_manifest, verification_receipt
@@ -835,7 +841,7 @@ class TaskAssembly:
                 try:
                     await self.acceptance.prepare(context, runtime)
                 except (ValueError, RuntimeError) as exc:
-                    self.acceptance.data.update(state="blocked", reason=str(exc), cause_code=getattr(exc, "code", "ACCEPTANCE_PLAN_ERROR"))
+                    self.acceptance.data.update(state="definition_blocked", reason=str(exc), cause_code=getattr(exc, "code", "ACCEPTANCE_DEFINITION"))
                     self.acceptance.data.pop("decision", None)
                     return await self.acceptance_blocked_result(context, runtime, str(exc))
                 context = self.project_acceptance(context)
@@ -876,8 +882,6 @@ class TaskAssembly:
 
                     if not await self.prepare_completion(_report_from_run_result(result.value), reuse_current=True, origin="loop_completion"):
                         return await self.acceptance_blocked_result(result.value.context, runtime, self.acceptance.data["reason"], result.value)
-                    if reason := self.output_error():
-                        return await self.acceptance_blocked_result(result.value.context, runtime, reason, result.value)
                     if not completion_guard(result.value.context, runtime).unwrap():
                         self.acceptance.data.update(state="blocked", reason="Completion binding changed before commit; fresh verification required",
                                                     cause_code="COMPLETION_BINDING_CHANGED")
@@ -918,9 +922,9 @@ class TaskAssembly:
             return await result if inspect.isawaitable(result) else result
 
         def completion_guard(context, runtime):
-            from loom.tasks.workspace_probe import digest
-
-            if digest(self.acceptance.goal_value(context)) != self.acceptance.data.get("goal_digest"):
+            try:
+                self.acceptance.require_frozen()
+            except ValueError:
                 return ok(False)
             feedback = self.acceptance.data.get("feedback")
             if feedback and feedback["state"] in {"pending", "applied"}:
@@ -949,12 +953,14 @@ class TaskAssembly:
                 "container": "unknown", "note": "Runtime does not report its execution host; inspect before choosing platform-specific commands."}
 
     def project_acceptance(self, context):
-        plan = self.acceptance.data.get("plan")
+        plan = {"success": self.acceptance.data.get("contract"), "methods": self.acceptance.data.get("plan"),
+                "method_revision": self.acceptance.data["revision"]}
         constraint = Constraint(
             "acceptance",
             "Task acceptance contract: "
             + json.dumps(plan, ensure_ascii=False)
-            + ". Complete these conditions before finish. The host will verify actual results; failure returns acceptance feedback."
+            + ". Only frozen business requirements define success. Methods are replaceable evidence strategies. "
+            + "method_notes are non-binding advice, not extra requirements or mandatory steps. The host verifies the candidate at finish."
             + (" Current host feedback (resolve within original requirements and permissions): "
                + json.dumps({k: self.acceptance.data["feedback"][k] for k in ("id", "gaps", "repair_round", "repair_limit", "prior_attempts_ref")},
                             ensure_ascii=False)
@@ -1054,8 +1060,8 @@ class TaskAssembly:
             )
         ).unwrap()
         cap = self.acceptance.input_budget(provider=selected_provider)["max_output_tokens"]
-        if stage.removesuffix('_repair') in {'verify_page', 'select_evidence', 'verify'}:
-            limit = 'review_max_output_tokens' if stage.removesuffix('_repair') == 'verify' else 'page_max_output_tokens'
+        if stage.removesuffix('_repair') in {'observe_evidence', 'assess_business'}:
+            limit = 'review_max_output_tokens' if stage.removesuffix('_repair') == 'assess_business' else 'page_max_output_tokens'
             cap = min(cap, self.acceptance.config[limit])
         if token_limit:
             cap = min(cap, max(1, token_limit - usage.total_tokens - image_input))
@@ -1161,15 +1167,10 @@ class TaskAssembly:
         self.acceptance.data["candidate_ref"] = self.publish_artifact({"candidate": str(candidate or "")}, "candidate")
         self.persist_acceptance()
         try:
-            if reason := self.output_error():
-                self.acceptance.data.update(state="needs_repair", reason=reason, candidate=str(candidate or ""), results=[{
-                    "criterion_id": "output-contract", "status": "failed", "reason": reason,
-                    "gap": {"kind": "deliverable_mismatch", "targets": [], "required_fact": reason, "suggested_action": ""},
-                }])
-            else:
-                await self.acceptance.verify(self.context, self._task_runtime, str(candidate or ""), reuse_current=reuse_current)
+            await self.acceptance.verify(self.context, self._task_runtime, str(candidate or ""), reuse_current=reuse_current)
         except (ValueError, TypeError, RuntimeError, OSError) as exc:
-            self.acceptance.data.update(state="blocked", reason=str(exc), cause_code=getattr(exc, "code", "ACCEPTANCE_VERIFICATION_ERROR"))
+            self.acceptance.data.update(state="definition_blocked" if getattr(exc, "code", "") == "ACCEPTANCE_DEFINITION" else "verifier_error",
+                                        reason=str(exc), cause_code=getattr(exc, "code", "ACCEPTANCE_VERIFICATION_ERROR"))
         self.acceptance.data["candidate"] = str(candidate or "")
         decision = decide(self.acceptance, origin=origin, completion_id=completion_id)
         feedback = self.acceptance.data.get("feedback")
@@ -1206,6 +1207,7 @@ class TaskAssembly:
                 application = self.workflow.apply_task_feedback(feedback)
                 if feedback["state"] == "pending":
                     self.acceptance.data["repair_rounds"] = self.acceptance.data.get("repair_rounds", 0) + 1
+                    self.acceptance.data["counters"]["business_repair"] += 1
                 feedback.update(state="applied", application=application, applied_trace_id=runtime.trace_id)
                 context = self.workflow.project_state(context)
             except ValueError as exc:
@@ -1216,7 +1218,7 @@ class TaskAssembly:
                 decision = replace(decision, outcome="pause", reason_code="WORKFLOW_FEEDBACK_UNAVAILABLE", reason=str(exc))
         decision = replace(decision, budget=public_budget(self.acceptance))
         reason = decision.reason
-        self.acceptance.data.update(state="needs_repair" if repair else "blocked", reason=reason, decision=decision.snapshot())
+        self.acceptance.data.update(state="needs_repair" if repair else self.acceptance.data["state"], reason=reason, decision=decision.snapshot())
         public = self.acceptance.public()
         identifier = feedback["id"] if feedback else decision.assessment_id
         observation = Observation(identifier + ":observation", "acceptance", public, now_iso())

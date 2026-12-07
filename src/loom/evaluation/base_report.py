@@ -18,8 +18,8 @@ def render_base_report(base):
     acceptance = (b.get("acceptance") or {}).get("state")
     if acceptance:
         lines += [f"Acceptance: {acceptance['state']} · Rounds: {acceptance.get('attempts', 0)}"]
-        descriptions = {c["id"]: c["description"] for c in (acceptance.get("plan") or {}).get("criteria", [])}
-        lines += [f"- {r['status']}: {descriptions.get(r['criterion_id'], r['criterion_id'])} — {r.get('reason', '')}"
+        descriptions = {c["id"]: c["description"] for c in (acceptance.get("contract") or {}).get("requirements", [])}
+        lines += [f"- {r['status']}: {descriptions.get(r['requirement_id'], r['requirement_id'])} — {r.get('reason', '')}"
                   for r in acceptance.get("results", [])]
     else:
         lines += ["Acceptance: no checks recorded for the latest execution."]

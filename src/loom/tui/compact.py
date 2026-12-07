@@ -428,7 +428,8 @@ class CompactEventFeedWidget(EventFeedWidget):
         title, sections = event_content(event.event_type, _flatten(event.data))
         if title and sections:
             detail = sections[0][1]
-        if event.event_type == "artifact.created" and event.data.get("artifact", {}).get("kind") in {"verification", "verification_evidence"}:
+        if event.event_type == "artifact.created" and event.data.get("artifact", {}).get("kind") in {
+                "business_assessment", "evidence_observation", "targeted_evidence"}:
             detail = ""
         line = (title or event.event_type) + (" · " + first_sentence(detail) if detail else "")
         self._append(replace(event, data={**event.data, "view": "event", "summary": line,
@@ -499,8 +500,6 @@ class CompactEventFeedWidget(EventFeedWidget):
         kind, data = event.event_type, event.data
         if kind == "artifact.created" and data.get("artifact", {}).get("kind") in {
             "acceptance_tool_evidence", "verification_work_input", "verification_work_output", "verification_work_plan",
-            "verification_chunk", "verification_batch_view", "verification_source_inventory", "verification_evidence_selection",
-            "verification_superseded_goal_view",
         }:
             return
         run = event.run_id or self.current_run

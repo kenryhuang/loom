@@ -71,8 +71,8 @@ function renderSection(item, loadArtifact, detailMode) {
     if (value.check?.path) node.append(element("p", "", `Deliverable: ${value.check.path}`));
   } else if (item.kind === "acceptance-check") {
     const row = element("details", "acceptance-check");
-    row.dataset.key = `criterion:${value.id}`;
-    row.open = ["failed", "blocked"].includes(value.status);
+    row.dataset.key = `requirement:${value.id}`;
+    row.open = ["violated", "undetermined", "not_evaluated"].includes(value.status);
     row.append(element("summary", "", `${value.deferred ? 'pending review' : value.status || "pending"} · ${value.description || value.id}`));
     if (value.reason) row.append(element("p", "", value.reason));
     if (value.evidence_ids?.length)

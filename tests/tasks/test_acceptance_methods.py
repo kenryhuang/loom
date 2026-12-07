@@ -1,125 +1,92 @@
 import asyncio
-import json
 from copy import deepcopy
-from types import SimpleNamespace
 
 import pytest
 
-from loom.core import Observation, now_iso, ok
-from loom.llm import LlmResponse, TokenUsage
-from loom.tasks.assembly import TaskAssembly
-from loom.tasks.request import TaskRequest, TaskRunOptions
-from loom.tasks.runner import make_task_context, run_generic_task
-from loom.tasks.workspace_probe import ManifestUnavailable
-from tests.tasks.test_acceptance import Judge, Sink
+from loom.tasks.success_contract import DefinitionError
+from tests.tasks.test_acceptance import Judge, prepare, setup_gate
 
 
-def command(scope=()):
-    return {"id": "condition", "description": "Observed state satisfies the required condition", "verifier": "command",
-            "scope": list(scope), "check": {"tool_id": "shell_execute", "input": {"command": "printf observed"}}}
+def revision(gate, methods):
+    return dict(base_contract_digest=gate.data['contract']['digest'], base_method_revision=gate.data['revision'],
+                reason='Alternative observation for the same business outcome', methods=methods)
 
 
-@pytest.mark.parametrize("scope", [[], ["."]])
-def test_uncacheable_verification_runs_fresh_after_restore_and_keeps_host_completion_local(tmp_path, monkeypatch, scope):
-    if scope:
-        def oversized(*args, **kwargs):
-            raise ManifestUnavailable("Verification scope exceeds 2048 entries")
-        monkeypatch.setattr("loom.tasks.acceptance.manifest", oversized)
-    assembly = TaskAssembly(TaskRequest("Check state", workspace=tmp_path), plan_mode="off")
-    judge, sink, calls = Judge([command(scope)]), Sink(), []
-    assembly.configure_acceptance(judge)
-    context = make_task_context(assembly.request, assembly=assembly, plan_mode="off").unwrap()
-
-    async def call_tool(tool, value, metadata):
-        calls.append(metadata["tool_call_id"])
-        return ok(Observation("observed", tool, {"exit_code": 0, "stdout": "observed"}, now_iso()))
-
-    runtime = SimpleNamespace(run_id="run", loop_id="loop", trace_id="trace", trace_sink=sink, call_tool=call_tool, cancellation=None)
-    controller = assembly.acceptance
-
-    async def scenario():
-        assert await controller.verify(context, runtime, "answer")
-        assert not controller.applicable("answer")
-        assert controller.data["cache"]["reusable"] is False
-        assert await controller.verify(context, runtime, "answer", reuse_current=True)
-        assert len(calls) == 1  # Host finalization consumes the current result without rerunning it.
-        controller.restore(controller.snapshot())
-        assert await controller.verify(context, runtime, "answer", reuse_current=True)
-        assert len(calls) == len(set(calls)) == 2  # Neither checkpoint nor journal reuses old success.
-        assert await controller.verify(context, runtime, "answer")
-        assert len(calls) == len(set(calls)) == 3
-        assert all(c["verifier"] == "command" for c in controller.data["plan"]["criteria"] if c["id"] == "condition")
-
-    asyncio.run(scenario())
+def test_different_test_command_does_not_change_frozen_success(tmp_path):
+    original = dict(id='test', description='Observe expected behavior', verifier='command', scope=[],
+                    check=dict(tool_id='shell_execute', input=dict(command='pytest old_entry')))
+    assembly, context, runtime = setup_gate(tmp_path, Judge([original]))
+    prepare(assembly, context, runtime)
+    gate, before = assembly.acceptance, deepcopy(assembly.acceptance.data['contract'])
+    methods = deepcopy(gate.data['plan']['methods'])
+    methods[0]['check']['input']['command'] = 'pytest corrected_entry'
+    asyncio.run(gate.revise(revision(gate, methods), runtime))
+    assert gate.data['contract'] == before
+    assert gate.data['plan']['methods'][0]['check']['input']['command'] == 'pytest corrected_entry'
+    assert gate.data['revision'] == 2
 
 
-def test_broad_tree_with_secret_is_not_read_or_required_for_command_verification(tmp_path):
-    (tmp_path / ".env").write_text("PRIVATE_SENTINEL")
-    judge, sink = Judge([command(["."])], finish=True), Sink()
-    result = asyncio.run(run_generic_task(
-        TaskRequest("Check state", workspace=tmp_path), provider=judge,
-        options=TaskRunOptions(plan_mode="off", max_steps=3), trace_sink=sink,
-    )).unwrap()
-    acceptance = result.run_result.context.state.scratch["acceptance"]
-    assert acceptance["state"] == "passed"
-    assert acceptance["cache"]["reusable"] is False
-    assert "PRIVATE_SENTINEL" not in " ".join(m.content for call in judge.calls for m in call)
-    assert len([e for e in sink.events if e["type"] == "tool.started" and e.get("tool_id") == "shell_execute"]) == 1
-    assert len([e for e in sink.events if e["type"] == "verification.completed" and e["result"]["criterion_id"] == "condition"]) == 1
-    assembly = TaskAssembly(TaskRequest("Check", workspace=tmp_path), plan_mode="off")
-    for path in (".env", "../outside"):
-        with pytest.raises(ValueError):
-            assembly.acceptance.validate_plan({"criteria": [command([path])]})
+def test_evidence_strength_review_can_reject_a_method_without_changing_any_contract(tmp_path):
+    judge = Judge()
+    assembly, context, runtime = setup_gate(tmp_path, judge)
+    prepare(assembly, context, runtime)
+    gate = assembly.acceptance
+    before = deepcopy(gate.data['contract'])
+    judge.transform = lambda prompt, payload, value: (dict(accepted=False, reason='Execution evidence cannot become prose')
+        if prompt.startswith('Review a proposed') else value)
+    with pytest.raises(DefinitionError, match='Execution evidence'):
+        asyncio.run(gate.revise(revision(gate, gate.data['plan']['methods']), runtime))
+    assert gate.data['contract'] == before and gate.data['revision'] == 1
 
 
-def test_zero_exit_code_is_reviewed_before_independent_goal_judgment(tmp_path):
-    class OutcomeJudge(Judge):
-        async def chat(self, messages, tools=None, cancellation=None, **kwargs):
-            if messages[0].content.startswith("You independently"):
-                payload = json.loads(messages[1].content)
-                assert {c["id"] for c in payload["criteria"]} == {"condition"}
-                observed = next(e for e in payload["evidence"] if e["id"] == "condition")
-                assert observed["detail"]["exit_code"] == 0
-                return ok(LlmResponse(content=json.dumps({"results": [
-                    {"criterion_id": c["id"], "status": "failed", "reason": "Output does not establish the required condition",
-                     "evidence_ids": ["condition"]} for c in payload["criteria"]
-                ]}), usage=TokenUsage(10, 5, 15)))
-            return await super().chat(messages, tools, cancellation, **kwargs)
-
-    result = asyncio.run(run_generic_task(
-        TaskRequest("Check required state", workspace=tmp_path), provider=OutcomeJudge([command()]),
-        options=TaskRunOptions(plan_mode="off", max_steps=4),
-    )).unwrap()
-    acceptance = result.run_result.context.state.scratch["acceptance"]
-    row = next(r for r in acceptance["results"] if r["criterion_id"] == "condition")
-    assert row["status"] == "failed" and row["execution_check"]["status"] == "passed"
-    assert next(r for r in acceptance['results'] if r['criterion_id'] == 'goal')['status'] == 'not_run'
-    assert acceptance["state"] != "passed"
+@pytest.mark.parametrize('mutation', ['stale', 'unknown', 'pending'])
+def test_method_revision_checks_identity_coverage_and_unknown_operations(tmp_path, mutation):
+    assembly, context, runtime = setup_gate(tmp_path)
+    prepare(assembly, context, runtime)
+    gate = assembly.acceptance
+    value = revision(gate, deepcopy(gate.data['plan']['methods']))
+    if mutation == 'stale':
+        value['base_contract_digest'] = 'old'
+    elif mutation == 'unknown':
+        value['methods'][0]['requirement_ids'] = ['invented']
+    else:
+        gate.data['pending_operations']['test'] = 'unknown-operation'
+    with pytest.raises(DefinitionError):
+        asyncio.run(gate.revise(value, runtime))
+    assert gate.data['revision'] == 1
 
 
-def test_method_revision_preserves_original_assertions_and_cannot_relabel_conditions(tmp_path):
-    assembly = TaskAssembly(TaskRequest("Produce required report", workspace=tmp_path), plan_mode="off")
-    controller = assembly.acceptance
-    original = {"id": "report", "description": "Report satisfies required content", "verifier": "artifact",
-                "scope": [], "check": {"path": "answer.md", "contains": ["required fact"]}}
-    controller.data["plan"] = controller.validate_plan({"criteria": [original]})
-    controller.data["revision"] = 1
-    controller.data["pending_verification"] = {"obsolete": True}
-    runtime = SimpleNamespace(run_id="run", loop_id="loop", trace_id="trace", trace_sink=Sink())
-    revised = {**original, "verifier": "semantic", "scope": [], "check": {}}
-    before = deepcopy(controller.snapshot())
-    with pytest.raises(ValueError, match="concrete evidence requirement"):
-        asyncio.run(controller.revise({"base_revision": 1, "reason": "Use report evidence", "criteria": [revised]}, runtime))
-    assert controller.snapshot() == before
-    # Cache dependencies can change without replacing the required artifact assertion.
-    revised = {**original, "scope": ["answer.md", "references.md"]}
-    asyncio.run(controller.revise({"base_revision": 1, "reason": "Use observed report evidence", "criteria": [revised]}, runtime))
-    assert controller.data["revision"] == 2
-    assert "pending_verification" not in controller.data
-    assert controller.data["original_requirements"]["report"]["check"]["contains"] == ["required fact"]
-    assert controller.data["method_review_ids"] == ["report"]
-    assert controller.data["state"] == "not_ready"
-    before = deepcopy(controller.snapshot())
-    with pytest.raises(ValueError, match="removed or weakened"):
-        asyncio.run(controller.revise({"base_revision": 2, "reason": "Relax", "criteria": [{**revised, "description": "Any text"}]}, runtime))
-    assert controller.snapshot() == before
+def test_executor_definition_proposal_never_approves_itself(tmp_path):
+    assembly, context, runtime = setup_gate(tmp_path)
+    prepare(assembly, context, runtime)
+    gate = assembly.acceptance
+    before = deepcopy(gate.data['contract'])
+    asyncio.run(gate.propose_definition_revision(dict(base_contract_digest=before['digest'],
+        changes='Drop a required result', reason='Cannot produce it', source_refs=['user:objective']), runtime))
+    with pytest.raises(DefinitionError, match='awaits user'):
+        asyncio.run(gate.verify(context, runtime, 'partial answer'))
+    assert gate.data['contract'] == before
+
+
+def test_authenticated_user_revision_redefines_before_execution_and_preserves_budget(tmp_path):
+    judge = Judge()
+    assembly, context, runtime = setup_gate(tmp_path, judge)
+    prepare(assembly, context, runtime)
+    gate = assembly.acceptance
+    before = deepcopy(gate.data['contract'])
+    asyncio.run(gate.apply_user_inputs([dict(command_id='continue', content='Continue')], runtime))
+    assert gate.data['contract'] == before
+    judge.transform = lambda prompt, payload, value: (dict(changes_success=True, reason='User explicitly changes output language')
+        if prompt.startswith('Classify authenticated') else value)
+    usage = gate.data['model_calls']
+    asyncio.run(gate.apply_user_inputs([dict(command_id='change', content='Answer in Chinese instead')], runtime))
+    assert gate.data['contract'] is None and gate.data['model_calls'] > usage
+    with pytest.raises(DefinitionError):
+        gate.require_frozen()
+    prepare(assembly, context, runtime)
+    assert gate.data['contract']['digest'] != before['digest']
+    assert gate.data['intent']['sources'][-1]['text'] == 'Answer in Chinese instead'
+    assert any(h.get('previous_contract') == before for h in gate.data['history'])
+    frozen = deepcopy(gate.data['contract'])
+    asyncio.run(gate.apply_user_inputs([dict(command_id='change', content='Answer in Chinese instead')], runtime))
+    assert gate.data['contract'] == frozen

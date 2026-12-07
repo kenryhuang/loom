@@ -7,6 +7,7 @@ import json
 import logging
 import sqlite3
 from contextlib import contextmanager
+from copy import deepcopy
 from pathlib import Path
 
 from loom.core import now_iso
@@ -255,6 +256,9 @@ class SessionStore:
             if expected is not None and expected != task["revision"]:
                 raise ServiceError("Task revision conflict", 409)
             if kind == "submit_message":
+                if (producer == 'human' and state.get('run') and state['run']['state'] in {'completed', 'failed', 'stopped'}
+                        and payload['content'].strip() != task['objective'].strip()):
+                    state.pop('task_origin', None)
                 if (producer == 'human' and state.get('autonomy') and state.get('run')
                         and state['run']['state'] in {'completed', 'failed', 'stopped'}):
                     # An unrelated human delivery must not reopen the last Agent contract.
@@ -299,21 +303,7 @@ class SessionStore:
                     raise ServiceError('Enter a task before restarting', 409)
                 if task['state'] not in {'idle', 'paused', 'failed', 'completed', 'awaiting_input'} or (state['run'] and state['run']['state'] == 'running'):
                     raise ServiceError('Pause or stop active execution before restarting', 409)
-                reassembly = state.get('pending_reassembly') or {}
-                relocation = None
-                from loom.tasks.workspace_probe import digest
-
-                reassembly_valid = (reassembly.get('command_id') == cid
-                                    and reassembly.get('source_run_id') == (state.get('run') or {}).get('id')
-                                    and reassembly.get('task_key') == digest(payload.get('task', {})))
-                if reassembly.get('command_id') == cid and not reassembly_valid:
-                    raise ServiceError('Recovery command does not match its prepared task', 409, code='EXECUTION_CONTRACT')
-                if reassembly_valid:
-                    copy = reassembly.get('workspace_copy') or {}
-                    expected = self.directory / 'recovery_workspaces' / reassembly['source_key']
-                    if copy.get('path') == str(expected) and copy.get('source') == task['workspace']:
-                        relocation = str(expected)
-                updated_task = self._restart_configuration(task, payload.get("task", {}), relocation=relocation)
+                updated_task = self._restart_configuration(task, payload.get("task", {}))
             elif kind == "pause" and task["state"] not in {"queued", "running", "pausing", "paused", "awaiting_input"}:
                 raise ServiceError("Only active execution can be paused", 409)
             elif kind in {"pause", "stop_run"} and task["state"] == "completed":
@@ -358,29 +348,6 @@ class SessionStore:
                 state["control"] = control
                 task["state"] = "pausing" if state["run"] and state["run"]["state"] == "running" else "paused"
             elif kind == "resume":
-                extension = state.get('pending_reassembly') or {}
-                if extension.get('command_id') == cid and extension.get('tool_extension'):
-                    from loom.tasks.tool_extension import extension as validate_extension
-                    from loom.tasks.workspace_probe import digest
-
-                    if (extension.get('source_run_id') != (state.get('run') or {}).get('id')
-                            or extension.get('task_key') != digest(extension.get('task'))
-                            or (state.get('control') or {}).get('command_id')):
-                        raise ServiceError('Tool extension no longer matches the paused task', 409, code='EXECUTION_CONTRACT')
-                    updated = self._restart_configuration(task, extension['task'])
-                    try:
-                        change = validate_extension(task['task_spec'], updated['task_spec'])
-                    except ValueError as exc:
-                        raise ServiceError(str(exc), 409, code='EXECUTION_CONTRACT') from exc
-                    if change != extension['tool_extension']:
-                        raise ServiceError('Tool extension configuration changed', 409, code='EXECUTION_CONTRACT')
-                    for key in ('task_spec', 'plugin_version_refs', 'resource_claims'):
-                        task[key] = updated[key]
-                    state['run'].update(assembly_update_pending=task['revision'] + 1, tool_extension_pending=change)
-                    state.pop('pending_reassembly')
-                    self.append(db, state, 'task.configuration.changed',
-                                {key: task[key] for key in (*updated, 'goal_revision')}, command_id=cid)
-                    self.append(db, state, 'task.tools.extended', change, command_id=cid)
                 if state['run']:
                     state['run']['acceptance_budget_request'] = cid
                 if request and request["state"] == "pending":
@@ -397,12 +364,30 @@ class SessionStore:
                 task["state"] = "idle"
             elif kind in {'restart_task', 'revise_task'}:
                 previous_run = state['run']
-                reassembly = state.pop('pending_reassembly', None)
-                if reassembly_valid:
-                    state['recovery_context'] = reassembly
-                    self.append(db, state, 'task.reassembled', reassembly, command_id=cid)
-                else:
-                    state.pop('recovery_context', None)
+                # Taking over pauses Agent ownership; explicitly redefining the
+                # task starts a human contract. A resume/restart of the same
+                # contract must retain its original intent and proof obligations.
+                binding = state.get('autonomy')
+                redefined = ('objective' in payload.get('task', {})
+                             and updated_task['objective'].strip() != task['objective'].strip())
+                if redefined and producer == 'human':
+                    state.pop('task_origin', None)
+                elif state.get('task_origin') and (state.get('acceptance') or {}).get('intent'):
+                    # A same-task restart also retains explicit user amendments
+                    # recorded by the acceptance controller after initial dispatch.
+                    state['task_origin'] = {**state['task_origin'], 'intent': deepcopy(state['acceptance']['intent'])}
+                if binding and redefined and producer == 'human':
+                    link = db.execute('SELECT agent_id,work_package_id,taken_over FROM agent_sessions WHERE session_id=?', (sid,)).fetchone()
+                    if (link and link['taken_over'] and link['agent_id'] == binding['agent_id']
+                            and link['work_package_id'] in {None, binding['work_package_id']}):
+                        state.pop('autonomy')
+                        db.execute('UPDATE agent_sessions SET work_package_id=NULL WHERE session_id=?', (sid,))
+                        self.append(db, state, 'task.authority.revised', dict(
+                            authority='human', previous_agent_id=binding['agent_id'],
+                            previous_work_package_id=binding['work_package_id'],
+                            previous_contract_digest=binding.get('contract_digest'),
+                            reason='Explicit task revision after Session takeover'), command_id=cid)
+                state.pop('recovery_context', None)
                 state['restart_episode_id'] = ((previous_run or {}).get('task_episode_id')
                                                if kind == 'restart_task' and updated_task['objective'] == task['objective'] else None)
                 if updated_task["objective"] != task["objective"]:
@@ -434,7 +419,7 @@ class SessionStore:
                 task.update(state='queued', plan_revision=0)
                 self.append(db, state, 'task.restarted', {'previous_run_id': previous_run['id'] if previous_run else None,
                             'reset_fields': cleared, 'objective': content}, command_id=cid)
-                self._message(db, state, cid, content)
+                self._message(db, state, cid, content, producer=producer)
             elif kind in {"set_knowledge_bases", "set_external_tools"}:
                 updated = validate_create(
                     {

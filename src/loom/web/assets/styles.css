@@ -758,10 +758,10 @@ pre {
   color: var(--check-color, var(--muted));
 }
 .acceptance-state { font-size: 15px; }
-.acceptance-state[data-status="passed"], .acceptance-count[data-status="passed"], .acceptance-item[data-status="passed"] { --check-color: #77dfb0; }
+.acceptance-state[data-status="passed"], .acceptance-count[data-status="satisfied"], .acceptance-item[data-status="satisfied"] { --check-color: #77dfb0; }
 .acceptance-state[data-status="pending"], .acceptance-count[data-status="pending"], .acceptance-item[data-status="pending"] { --check-color: #9db9e8; }
-.acceptance-state[data-status="blocked"], .acceptance-count[data-status="blocked"], .acceptance-item[data-status="blocked"] { --check-color: #f2c577; }
-.acceptance-state[data-status="failed"], .acceptance-count[data-status="failed"], .acceptance-item[data-status="failed"] { --check-color: var(--danger); }
+.acceptance-state[data-status="blocked"], .acceptance-count[data-status="undetermined"], .acceptance-item[data-status="undetermined"] { --check-color: #f2c577; }
+.acceptance-state[data-status="failed"], .acceptance-count[data-status="violated"], .acceptance-item[data-status="violated"] { --check-color: var(--danger); }
 .acceptance-reason { overflow-wrap: anywhere; font-size: 12px; }
 .acceptance-current-check { padding: 9px 11px; background: var(--raised); border-radius: 7px; font-size: 12px; }
 .acceptance-progress { display: grid; gap: 8px; margin: 16px 0 12px; }

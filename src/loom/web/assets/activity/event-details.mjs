@@ -40,21 +40,14 @@ export function eventPresentation(kind, data) {
         retained_exchanges: data.retained_exchanges, excerpted_messages: data.excerpted_messages,
         archive: data.artifact?.sha256})};
   }
-  if (kind?.startsWith("acceptance.plan.")) {
-    // A proposed plan is not yet accepted; the snapshot may still contain an older plan.
-    const plan = kind === "acceptance.plan.proposed" ? data.proposal : data.acceptance?.plan;
-    const titles = {proposed: "Proposed acceptance plan", accepted: "Acceptance plan ready", revised: "Acceptance plan revised",
-      rejected: "Acceptance proposal rejected", repairing: "Correcting acceptance plan"};
-    const criteria = Array.isArray(plan?.criteria) ? plan.criteria.filter(c => c && typeof c === "object") : [];
-    return {
-      title: titles[kind.split(".").at(-1)] || "Acceptance plan",
-      subject: criteria.length ? `${criteria.length} acceptance criteria` : "",
-      sections: [
-        ...(data.validation_error ? [{label: "Problem", value: data.validation_error}] : []),
-        ...criteria.map((c, i) => ({label: `Criterion ${i + 1}`, kind: "acceptance-criterion", value: c})),
-        ...meaningfulFields({unresolved_requirements: plan?.unresolved_requirements, reason: plan?.revision_reason || data.acceptance?.reason}),
-      ],
-    };
+  if (kind?.startsWith("acceptance.definition.") || ["acceptance.contract.frozen", "acceptance.methods.revised"].includes(kind)) {
+    const definition = kind === "acceptance.definition.proposed" ? data.proposal : data.acceptance?.contract;
+    const titles = {proposed: "Proposed success definition", frozen: "Success definition frozen", revised: "Verification methods revised",
+      rejected: "Success proposal rejected", repairing: "Correcting success definition"};
+    const requirements = definition?.requirements || [];
+    return {title: titles[kind.split(".").at(-1)], subject: `${requirements.length} business requirements`,
+      sections: [...requirements.map(c => ({label: "Requirement", kind: "acceptance-criterion", value: c})),
+        ...meaningfulFields({issues: definition?.issues || data.acceptance?.issues, reason: data.acceptance?.reason, error: data.validation_error})]};
   }
   if (kind === "workspace.probed") {
     const profile = data.profile || {};
@@ -86,10 +79,10 @@ export function eventPresentation(kind, data) {
       return {title: "Browser screenshots saved", subject: value ? `${value.frames?.length || 0} frames · ${value.url || ''}` : "Expand to view actual captures",
         sections: value ? [{label: '', kind: 'visual-evidence', value}] : [{label: '', value: 'Browser evidence loads when expanded.'}]};
     }
-    if (["verification_evidence", "verification"].includes(artifact.kind)) {
+    if (["business_assessment", "evidence_observation", "targeted_evidence"].includes(artifact.kind)) {
       const value = data.artifact_content;
-      return {title: artifact.kind === "verification_evidence" ? "Verification evidence saved" : "Verification check saved",
-        subject: value ? `${value.plan?.criteria?.length || (value.criterion ? 1 : 0)} checks · ${value.evidence?.length || 0} evidence items` : "Expand to view checks and supporting evidence",
+      return {title: artifact.kind === "business_assessment" ? "Verification evidence saved" : "Verification check saved",
+        subject: value ? `${value.assessment?.results?.length || 0} checks · ${value.evidence?.length || 0} evidence items` : "Expand to view checks and supporting evidence",
         sections: value ? verificationArtifactSections(value) || meaningfulFields(value) : [{label: "", value: "Verification content loads when expanded."}]};
     }
     return {title: "Artifact saved", subject: artifact.kind || "",
@@ -104,15 +97,9 @@ export function verificationArtifactSections(value) {
       ...value.sources.map(row => ({label: "", kind: "verification-source", value: row}))];
   }
   if (value?.row) return evidenceSections([value.row]);
-  if (!value || !((value.plan && Array.isArray(value.evidence)) || (value.criterion && value.result))) return null;
-  const sections = [{label: "", value: value.criterion ? "Recorded verification check and supporting evidence." :
-    "Evidence supplied to the acceptance review. This bundle is not the final acceptance verdict."}];
-  sections.push(...meaningfulFields({goal: value.goal}));
-  const criteria = value.plan?.criteria || [value.criterion];
-  criteria.filter(Boolean).forEach((c, i) => sections.push({label: `Criterion ${i + 1}`, kind: "acceptance-criterion", value: c}));
-  sections.push(...meaningfulFields({result: value.result, detail: value.detail, unresolved_requirements: value.plan?.unresolved_requirements}));
-  sections.push(...evidenceSections(value.evidence || []));
-  return sections;
+  if (!value?.assessment || !Array.isArray(value.evidence)) return null;
+  return [...(value.contract?.requirements || []).map(r => ({label: "Requirement", kind: "acceptance-criterion", value: r})),
+    ...meaningfulFields({assessment: value.assessment}), ...evidenceSections(value.evidence)];
 }
 
 function evidenceSections(evidenceRows) {
@@ -120,6 +107,7 @@ function evidenceSections(evidenceRows) {
   for (const [i, evidence] of evidenceRows.entries()) {
     const label = evidence.id === "candidate" ? "Candidate answer under review" : `Evidence ${i + 1}${evidence.tool ? ` · ${evidence.tool}` : ""}`;
     if (evidence.content) sections.push({label, value: evidence.content, kind: "markdown"});
+    if (evidence.observation) sections.push(...meaningfulFields({[label]: evidence.observation}));
     if (evidence.input) sections.push(...meaningfulFields({[label]: {input: evidence.input}}));
     if (evidence.output != null) {
       const output = outputValue(decode(evidence.output));

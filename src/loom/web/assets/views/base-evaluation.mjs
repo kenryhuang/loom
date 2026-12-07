@@ -43,24 +43,24 @@ function renderStatistics(root, base, {artifact} = {}) {
   acceptance.classList.add("dashboard-acceptance");
   acceptance.firstChild.append(badge(label(state?.state || "not_recorded"), state?.state));
   if (state) {
-    const criteria = state.plan?.criteria || [], results = new Map((state.results || []).map(r => [r.criterion_id, r]));
-    const passed = criteria.filter(c => results.get(c.id)?.status === "passed").length;
+    const criteria = state.contract?.requirements || [], results = new Map((state.results || []).map(r => [r.requirement_id, r]));
+    const passed = criteria.filter(c => results.get(c.id)?.status === "satisfied").length;
     const summary = element("div", "acceptance-overview");
     const ring = element("div", "acceptance-ring", criteria.length ? percent(passed / criteria.length) : "—");
     ring.style.setProperty("--accepted", `${criteria.length ? passed / criteria.length * 100 : 0}%`);
     ring.setAttribute("role", "img"); ring.setAttribute("aria-label", `${passed} of ${criteria.length} acceptance checks passed`);
     summary.append(ring); cards(summary, [["Checks passed", `${passed} / ${criteria.length}`], ["Verification rounds", number(state.attempts || 0)]]);
     acceptance.append(summary);
-    table(acceptance, ["Condition", "Status", "Verifier", "Evidence"], criteria.map(c => {
+    table(acceptance, ["Condition", "Status", "Evidence standard", "Evidence"], criteria.map(c => {
       const r = results.get(c.id), proof = element("div");
       if (artifact && r?.artifact?.sha256) {
         const button = element("button", "quiet", "View evidence"); button.addEventListener("click", () => artifact(r.artifact.sha256)); proof.append(button);
       }
       const condition = element("div", "acceptance-condition", c.description);
-      if (r?.reason && r.status !== "passed") condition.append(element("p", "muted small", r.reason));
-      return [condition, badge(label(r?.status || "pending"), r?.status), label(c.verifier), proof];
+      if (r?.reason && r.status !== "satisfied") condition.append(element("p", "muted small", r.reason));
+      return [condition, badge(label(r?.status || "pending"), r?.status), c.evidence_standard || "—", proof];
     }));
-    for (const text of state.plan?.unresolved_requirements || []) acceptance.append(element("p", "notice", text));
+    for (const issue of state.issues || []) acceptance.append(element("p", "notice", issue.reason));
     if (["failed", "blocked"].includes(state.state) && state.reason) acceptance.append(element("p", "notice", state.reason));
   } else acceptance.append(element("p", "empty-state", "No checks recorded"));
 

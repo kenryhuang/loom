@@ -114,7 +114,7 @@ export function builtinPanels() {
         headline.dataset.status = current.state === 'passed' ? 'passed' : current.state === 'blocked' ? 'blocked' : current.state === 'needs_repair' ? 'failed' : 'pending';
         const symbols = {passed: '✓', blocked: '⊘', needs_repair: '×', verifying: '↻'};
         const icon = element('span', 'acceptance-status-icon', symbols[current.state] || '○'); icon.setAttribute('aria-hidden', 'true');
-        headline.append(icon, element("strong", "", (current.state === "not_ready" && !current.plan ? "Preparing plan" : ({not_ready: "Ready to work", verifying: "Verifying", passed: "Passed", needs_repair: "Needs repair", blocked: "Blocked"})[current.state]) || current.state));
+        headline.append(icon, element("strong", "", (current.state === "not_ready" && !current.plan ? "Defining success" : ({not_ready: "Ready to work", verifying: "Verifying", passed: "Passed", needs_repair: "Needs repair", blocked: "Blocked", definition_blocked: "Success definition needs clarification", awaiting_evidence: "Waiting for evidence", verifier_error: "Verifier unavailable"})[current.state]) || current.state));
         body.append(headline, element("p", "muted acceptance-reason", current.reason));
         if (state.acceptance_current_check) body.append(element("p", "acceptance-current-check", state.acceptance_current_check));
         body.append(acceptanceChecklist(current, state.acceptance_current_check, actions, expanded));
@@ -129,7 +129,7 @@ export function builtinPanels() {
           }
           body.append(budget);
         }
-        for (const missing of current.plan?.unresolved_requirements || []) body.append(element("p", "notice", missing));
+        for (const issue of current.issues || []) body.append(element("p", "notice", issue.reason));
         const profile = state.workspace_profile;
         if (profile) body.append(element("p", "muted small", `Workspace: ${profile.workspace} · ${profile.files?.length || 0} discovered entries · ${profile.limitations?.length || 0} probe limitations`));
       }};

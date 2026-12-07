@@ -16,12 +16,11 @@ def proposal():
                    expected_contribution="Identify a concrete next delivery", estimated_cost="One bounded inspection", delivery_key="baseline",
                    scope=["Current workspace"], non_goals=["Modify source files"], assumptions=[], acceptance=["Cite recorded implementation evidence"],
                    stop_conditions=["Workspace unavailable"], goals=[dict(key="inspect", objective="Inspect current source and report facts",
-                       acceptance=["Cite notes.txt"], depends_on=[], work_packages=[dict(key="inspect", objective="Read notes.txt and report evidence",
+                       acceptance=["Cite notes.txt"], depends_on=[], work_packages=[dict(key="inspect",
+                           objective="Report the current implementation facts and unresolved questions",
                            reason="Establish the implementation baseline so the next delivery addresses documented capability gaps",
-                           acceptance=["Cite notes.txt"], environment="inspect", execution_tools=["read_file"], estimated_seconds=120,
-                           verification=dict(criteria=[dict(id="read", description="Read implementation evidence", verifier="tool_call", scope=[],
-                               check=dict(tool_id="read_file", min_calls=1), required=True, required_tools=["read_file"])],
-                               unresolved_requirements=[]))])]), future=[])
+                           environment="inspect", execution_tools=["read_file"], estimated_seconds=120,
+                           requirement_refs=[])])]), future=[])
 
 
 @pytest.fixture
@@ -47,7 +46,7 @@ def test_default_engine_publishes_whole_discovery_stage_before_dispatch(unified)
     assert len(snapshot["stages"]) == len(snapshot["goals"]) == len(snapshot["work_packages"]) == len(snapshot["plan_revisions"]) == 1
     stage, goal, work = snapshot["stages"][0], snapshot["goals"][0], snapshot["work_packages"][0]
     assert stage["kind"] == "discovery" and goal["stage_id"] == work["stage_id"] == stage["id"]
-    assert work["state"] == "pending" and work["verification_plan"]
+    assert work["state"] == "pending" and work["intent"]
     with facade.store.sessions.transaction() as db:
         run = next(r for r in facade.store.rows(db, "agent_runs", aid) if r.get("kind") == "unified_plan")
     assert run["state"] == "committed"
@@ -57,7 +56,7 @@ def test_default_engine_publishes_whole_discovery_stage_before_dispatch(unified)
     facade.supervisor.scheduler.advance(aid, manual=True)
     work = facade.store.snapshot(aid)["work_packages"][0]
     session = service.snapshot(work["session_id"])
-    assert session["autonomy"]["verification_plan"] == work["verification_plan"]
+    assert session["autonomy"]["intent"] == work["intent"]
     assert session["autonomy"]["contract_digest"] == work["contract_digest"]
     facade.supervisor.scheduler.advance(aid, manual=True)
     assert len(service.store.list_sessions()) == 1
@@ -107,9 +106,12 @@ def test_next_stage_summarizes_completed_contracts_and_still_rejects_repeat(unif
     assert payload["history"][0]["non_goals"] == stage["non_goals"]
     assert "acceptance_criteria" not in payload["history"][0]
     with facade.store.sessions.read() as db:
-        failed, = [r for r in facade.store.rows(db, "agent_runs", aid) if r["state"] == "failed"]
-    assert "repeats an existing delivery" in failed["reason"]
-    assert facade.store.read_artifact(aid, failed["input_snapshot_ref"]["sha256"]) == payload
+        paused = facade.store.rows(db, "agent_objective_planning", aid)[0]
+        run = facade.store.rows(db, "agent_runs", aid)[-1]
+    assert paused['state'] == 'awaiting_input'
+    assert stage['expected_outcome'] in paused['question']['text']
+    assert run['state'] == 'committed' and run['outcome']['action'] == 'request_input'
+    assert facade.store.read_artifact(aid, run["input_snapshot_ref"]["sha256"]) == payload
 
 
 @pytest.mark.parametrize("reason", [None, ""])
@@ -127,7 +129,7 @@ def test_work_package_requires_its_own_nonempty_business_reason(unified, reason)
     assert not snapshot["work_packages"] and not snapshot["plan_revisions"]
 
 
-@pytest.mark.parametrize('requirement', ['execution_tools', 'required_tools', 'command'])
+@pytest.mark.parametrize('requirement', ['execution_tools'])
 def test_invalid_proposal_creates_no_partial_queue_and_does_not_repeat(unified, requirement):
     service, facade, aid, _ = unified
     calls = []
@@ -137,11 +139,6 @@ def test_invalid_proposal_creates_no_partial_queue_and_does_not_repeat(unified, 
         work = value["stage"]["goals"][0]["work_packages"][0]
         if requirement == 'execution_tools':
             work['execution_tools'] = ['shell_execute']
-        elif requirement == 'required_tools':
-            work['verification']['criteria'][0]['required_tools'] = ['shell_execute']
-        else:
-            work['verification']['criteria'][0].update(verifier='command',
-                check=dict(tool_id='shell_execute', input=dict(command='python -m pytest')))
         return value
     service.agent_plan_provider = invalid
     for _ in range(3):
@@ -207,54 +204,6 @@ def test_execution_repair_reconciliation_preserves_unresolved_requests(unified, 
         assert state['state'] == 'waiting'
 
 
-@pytest.mark.parametrize('package_count,pending_repair', [(1, False), (2, False), (1, True)])
-def test_worker_loads_compiled_verification_without_second_model_plan(unified, package_count, pending_repair):
-    service, facade, aid, _ = unified
-    def plan_or_review(agent, payload):
-        if payload.get("stage"):
-            assert any(e.get("passed") and e.get("final_report", {}).get("text") for e in payload["evidence"])
-            return dict(action="review_stage", reason="Recorded evidence satisfies this stage", source_refs=[e["id"] for e in payload["evidence"]],
-                result="completed", checks=[dict(c, source_refs=[e["id"] for e in payload["evidence"]]) for c in refs(payload["stage"]["acceptance_criteria"])])
-        if payload["history"]:
-            return dict(action="wait", reason="No new delivery requested", source_refs=[])
-        value = proposal()
-        value['stage']['goals'][0]['work_packages'][0]['objective'] = (
-            'Audit this repository by reading notes.txt and reporting facts. Do not run commands or modify files.')
-        if package_count == 2:
-            following = deepcopy(value['stage']['goals'][0]['work_packages'][0])
-            following.update(key='summary', objective='Summarize notes.txt with the verified preceding result')
-            value['stage']['goals'][0]['work_packages'].append(following)
-        return value
-    service.agent_plan_provider = plan_or_review
-    facade.supervisor.scheduler.advance(aid, manual=True)
-    facade.supervisor.scheduler.advance(aid, manual=True)
-    if pending_repair:
-        with facade.store.sessions.transaction() as db:
-            planning = facade.store.rows(db, 'agent_objective_planning', aid)[0]
-            planning['answers'].append(dict(type='execution_gap', producer='host', report={}))
-            planning.update(revision_requested=True, state='waiting', next_review_at='2099-01-01T00:00:00+00:00')
-            facade.store.put(db, 'agent_objective_planning', planning)
-    service.start()
-    result = until(lambda: facade.store.snapshot(aid), lambda s: s["work_packages"][0]["state"] in {"succeeded", "failed"})
-    work = result["work_packages"][0]
-    assert work["state"] == "succeeded", service.snapshot(work["session_id"]).get("run")
-    state = service.snapshot(work["session_id"])
-    assert state["acceptance"]["plan"]["origin"] == "compiled_plan"
-    from loom.runtime.checkpoints import decode
-
-    context = decode(service.store.snapshot(work['session_id'])['context'])
-    assert context.metadata['profile'] == 'general'
-    assert not any('smoke' in c.description for c in context.goal.criteria)
-    assert not any('Run relevant' in c.description for c in context.identity.constraints)
-    assert state['task']['task_spec']['tools']['collections'] == ['filesystem', 'task_control']
-    facade.supervisor.scheduler.advance(aid, manual=True)
-    until(lambda: facade.store.snapshot(aid), lambda s: s["stages"][0]["state"] == "completed")
-    works = facade.store.snapshot(aid)['work_packages']
-    assert len(works) == package_count and all(w['state'] == 'succeeded' for w in works)
-    if package_count == 2:
-        bound = service.snapshot(works[1]['session_id'])['autonomy']['input_bindings']
-        assert bound[0]['run_id'] == works[0]['terminal_run_id']
-        assert bound[0]['receipt']['status'] == 'passed'
 
 
 def test_migration_retires_only_unstarted_contracts_and_is_replayable(agent_service):
@@ -388,11 +337,11 @@ def test_worker_objective_only_inherits_outcomes_it_is_responsible_for(unified):
     gids = snap["stages"][0]["goal_ids"]
     tasks = {(w["goal_id"], w["order"]): w["compiled_payload"]["objective"] for w in snap["work_packages"]}
     early, mount, integration = tasks[gids[0], 0], tasks[gids[0], 1], tasks[gids[1], 0]
-    assert first["objective"] not in early and first["objective"] in mount
-    assert second["objective"] in integration
-    assert stage["expected_outcome"] not in early and stage["expected_outcome"] not in mount
-    assert stage["expected_outcome"] in integration
-    assert all(stage["non_goals"][0] in task for task in tasks.values())
+    assert first['objective'] not in early and first['objective'] not in mount
+    assert stage['expected_outcome'] not in integration
+    assert all(stage['non_goals'][0] not in task for task in tasks.values())
+    assert all(w['compiled_payload']['objective'] == w['objective'] for w in snap['work_packages'])
+    assert all(not w['acceptance_criteria'] for w in snap['work_packages'])
 
 
 def test_completed_goal_reuse_requires_receipt_and_unchanged_inputs(unified):
@@ -459,7 +408,7 @@ def test_all_triggers_publish_stages_without_autonomous_stage_mode(unified, trig
     snap = facade.store.snapshot(aid)
     assert len(snap['stages']) == len(snap['work_packages']) == 1, snap['objective_planning']
     expected = 'Scheduled report must cite evidence' if trigger == 'periodic' else 'Review must identify the observed gap'
-    assert expected in snap['work_packages'][0]['acceptance']
+    assert expected in [s['text'] for s in snap['work_packages'][0]['intent']['sources']]
 
 
 def test_migration_preserves_completed_objective_state(agent_service):
@@ -585,6 +534,7 @@ def test_finite_objective_completes_only_after_stage_receipts(unified):
                 checks=[dict(c, source_refs=receipts) for c in refs(owner['acceptance_criteria'])])
         value = proposal()
         value['stage']['covers'] = refs(payload['objective']['acceptance_criteria'])
+        value['stage']['goals'][0]['work_packages'][0]['requirement_refs'] = [c['id'] for c in payload['objective']['acceptance_criteria']]
         return value
     service.agent_plan_provider = plan_or_review
     service.start()
@@ -707,7 +657,7 @@ def test_workspace_observation_cannot_complete_a_stage(unified):
     facade.supervisor.unified.advance(aid, 'quality')
     snap = facade.store.snapshot(aid)
     assert snap['stages'][0]['state'] == 'active'
-    assert 'No passed execution contract' in snap['objective_planning'][0]['reason']
+    assert 'actual completed work' in snap['objective_planning'][0]['reason']
 
 
 def test_empty_evidence_namespace_allows_only_empty_citations(unified):
@@ -771,7 +721,7 @@ def test_exhausted_citation_correction_stays_local_without_transport_retry(unifi
     service, facade, aid, _ = unified
     invalid = proposal()
     invalid['source_refs'] = ['invented-evidence']
-    provider = ReplyProvider([reply(json.dumps(invalid))] * 4)
+    provider = ReplyProvider([reply(json.dumps(invalid))] * 2)
     service.agent_plan_provider = None
     service.config_path = 'fixture.yaml'
     monkeypatch.setattr(module, 'load_task_config', lambda _: ok(None))
@@ -782,21 +732,9 @@ def test_exhausted_citation_correction_stays_local_without_transport_retry(unifi
     assert snap['objective_planning'][0]['next_review_at'] == ''
     assert not snap['objective_planning'][0].get('transient_attempts')
     facade.supervisor.scheduler.advance(aid, manual=True)
-    assert len(provider.payloads) == 4
+    assert len(provider.payloads) == 2
 
 
-def test_executable_verification_schema_disallows_unresolved_requirements(unified):
-    from jsonschema import Draft202012Validator
-
-    from loom.autonomy.plan_compiler import environments, schema
-
-    service, facade, aid, _ = unified
-    contract = schema(environments(service, facade.store.snapshot(aid)), dict(evidence=[]))
-    value = proposal()
-    value['stage']['assumptions'] = ['Current implementation details still need inspection']
-    assert Draft202012Validator(contract).is_valid(value)
-    value['stage']['goals'][0]['work_packages'][0]['verification']['unresolved_requirements'] = ['A required verifier is unavailable']
-    assert not Draft202012Validator(contract).is_valid(value)
 
 
 def test_historical_superseded_goal_does_not_block_current_stage_revision(unified):
@@ -815,91 +753,12 @@ def test_historical_superseded_goal_does_not_block_current_stage_revision(unifie
     assert len(facade.store.snapshot(aid)['plan_revisions']) == 2
 
 
-def test_compiler_refuses_self_referential_completion_check_before_publication(unified):
-    service, facade, aid, _ = unified
-    invalid = proposal()
-    criterion = invalid['stage']['goals'][0]['work_packages'][0]['verification']['criteria'][0]
-    criterion.update(check=dict(tool_id='finish', min_calls=1), required_tools=['finish'])
-    service.agent_plan_provider = lambda *_: invalid
-    facade.supervisor.scheduler.advance(aid, manual=True)
-    snap = facade.store.snapshot(aid)
-    assert not snap['work_packages'] and not snap['stages']
-    assert snap['objective_planning'][0]['blocker']
 
 
-def test_old_invalid_contract_uses_one_owner_revision_and_retains_candidate(unified):
 
 
-    service, facade, aid, _ = unified
-    facade.supervisor.scheduler.advance(aid, manual=True)
-    facade.supervisor.scheduler.advance(aid, manual=True)
-    snap = facade.store.snapshot(aid)
-    work = snap['work_packages'][0]
-    with facade.store.sessions.transaction() as db:
-        # Model an already published v1-rules plan. No invalid new proposal can
-        # enter through the compiler; this is persisted legacy data.
-        work['verification_plan'].pop('rules_version', None)
-        work['verification_plan']['criteria'][0]['check']['tool_id'] = 'finish'
-        work['verification_plan']['criteria'][0]['required_tools'] = ['finish']
-        work['state'] = 'failed'
-        session = facade.service.store._load(db, work['session_id'])
-        session['task']['state'] = 'failed'
-        facade.service.store.append(db, session, 'tool.started', dict(tool_id='finish', input=dict(report='Retained unverified report')))
-        facade.service.store._save(db, session)
-        facade.store.put(db, 'agent_work_packages', work)
-    calls = []
-    def corrected(_agent, payload):
-        calls.append(payload)
-        return proposal()
-    service.agent_plan_provider = corrected
-    facade.supervisor.scheduler.advance(aid, manual=True)
-    snap = facade.store.snapshot(aid)
-    assert len(calls) == 1 and len(snap['plan_revisions']) == 2
-    assert calls[0]['revision_requested']
-    assert any(a['type'] == 'contract_invalid' for a in calls[0]['answers'])
-    assert calls[0]['prior_attempts'][0]['candidate'] == 'Retained unverified report'
-    assert calls[0]['prior_attempts'][0]['status'] == 'unverified_candidate'
-    assert next(w for w in snap['work_packages'] if w['id'] == work['id'])['superseded_contract']
 
 
-def test_invalid_contract_does_not_buy_endless_replanning_attempts(unified):
-    service, facade, aid, _ = unified
-    facade.supervisor.scheduler.advance(aid, manual=True)
-    with facade.store.sessions.transaction() as db:
-        work = facade.store.rows(db, 'agent_work_packages', aid)[0]
-        work['verification_plan'].pop('rules_version', None)
-        work['verification_plan']['criteria'][0]['check']['tool_id'] = 'finish'
-        facade.store.put(db, 'agent_work_packages', work)
-    calls = []
-    def still_invalid(*_):
-        calls.append(True)
-        value = proposal()
-        value['stage']['goals'][0]['work_packages'][0]['verification']['criteria'][0]['check']['tool_id'] = 'finish'
-        return value
-    service.agent_plan_provider = still_invalid
-    for _ in range(3):
-        facade.supervisor.scheduler.advance(aid, manual=True)
-    assert len(calls) == 1
-    assert len(facade.store.snapshot(aid)['plan_revisions']) == 1
-
-
-def test_plan_revision_cannot_replace_required_execution_with_prose(unified):
-    from loom.autonomy.plan_commands import request_revision
-
-    service, facade, aid, _ = unified
-    facade.supervisor.scheduler.advance(aid, manual=True)
-    state = facade.store.snapshot(aid)['objective_planning'][0]
-    request_revision(facade, aid, 'quality', dict(command_id='keep-evidence', expected_revision=state['revision'], reason='Update report structure'))
-    def weaker(*_):
-        value = proposal()
-        criterion = value['stage']['goals'][0]['work_packages'][0]['verification']['criteria'][0]
-        criterion.update(verifier='semantic', check={})
-        return value
-    service.agent_plan_provider = weaker
-    facade.supervisor.scheduler.advance(aid, manual=True)
-    snap = facade.store.snapshot(aid)
-    assert len(snap['plan_revisions']) == 1
-    assert 'concrete evidence requirement' in snap['objective_planning'][0]['reason']
 
 
 def test_revision_wait_keeps_a_visible_contract_gate(unified):
@@ -937,7 +796,7 @@ def test_protocol_exhaustion_stores_full_raw_response_as_artifact(unified):
     assert facade.store.read_artifact(aid, payload["raw_response_ref"]["sha256"]) == raw
 
 
-def test_plan_planner_allows_three_protocol_corrections(unified, monkeypatch):
+def test_plan_planner_bounds_corrections_before_escalation(unified, monkeypatch):
     from types import SimpleNamespace
 
     from loom.autonomy import plan_planner
@@ -957,24 +816,83 @@ def test_plan_planner_allows_three_protocol_corrections(unified, monkeypatch):
     planner = plan_planner.PlanPlanner(service, facade.store)
     agent = {"id": aid, "role": {"model": "kimi-k3", "budget": {"output_tokens": 8192}}}
     value, compiled = planner.propose(agent, {"objective": {"id": "primary"}}, [], "run-x", lambda v: None, validation_context={})
-    assert captured["max_corrections"] == 3
+    assert captured["max_corrections"] == 1
     assert value["action"] == "wait" and compiled is None
 
 
-def test_taken_over_session_allows_manual_revise(unified):
+@pytest.mark.parametrize('has_intent', [True, False])
+@pytest.mark.parametrize('command_kind', ['revise_task', 'restart_task'])
+def test_taken_over_session_allows_manual_revise(unified, has_intent, command_kind):
+    import asyncio
+
+    from loom.tasks.assembly import TaskAssembly
+    from loom.tasks.request import TaskRequest
+
     service, facade, aid, _ = unified
     facade.supervisor.scheduler.advance(aid, manual=True)
     facade.supervisor.scheduler.advance(aid, manual=True)
     work = facade.store.snapshot(aid)["work_packages"][0]
     sid = work["session_id"]
     service.submit(sid, {"command_id": "pause-first", "type": "pause", "payload": {}})
-    revise = {"command_id": "manual-revise", "type": "revise_task", "payload": {"task": {"objective": "Human revised objective"}}}
+    if not has_intent:
+        service.store.update(sid, lambda state, *_: state['autonomy'].pop('intent'))
+    old_binding = deepcopy(service.snapshot(sid)['autonomy'])
+    revise = {"command_id": "manual-revise", "type": command_kind, "payload": {"task": {"objective": "Human revised objective"}}}
     with pytest.raises(ServiceError, match="Revise the stage plan"):
         service.submit(sid, revise)
     facade.session_command(aid, sid, dict(command_id="take", type="takeover",
                                           expected_revision=facade.snapshot(aid)["revision"]))
-    service.submit(sid, {**revise, "command_id": "manual-revise-2"})
-    assert service.snapshot(sid)["task"]["objective"] == "Human revised objective"
+    command = {**revise, 'command_id': 'manual-revise-2'}
+    receipt = service.submit(sid, command)
+    assert service.submit(sid, command) == receipt
+    state = service.snapshot(sid)
+    assert state['task']['objective'] == 'Human revised objective'
+    assert not state.get('autonomy') and not state.get('acceptance')
+    assert not service.store.snapshot(sid).get('task_origin')
+    assert state['messages'][-1]['producer'] == 'human'
+    revised, = [e for e in service.events(sid) if e['type'] == 'task.authority.revised']
+    assert revised['command_id'] == command['command_id']
+    assert revised['payload']['previous_work_package_id'] == old_binding['work_package_id']
+    with facade.store.sessions.read() as db:
+        link = db.execute('SELECT work_package_id,taken_over FROM agent_sessions WHERE session_id=?', (sid,)).fetchone()
+        assert link['work_package_id'] is None and link['taken_over'] == 1
+        assert facade.store.get(db, 'agent_work_packages', work['id']) == work
+    request = TaskRequest(state['task']['objective'], workspace=state['task']['workspace'],
+                          task_spec=state['task']['task_spec'], metadata={'autonomy': state.get('autonomy')})
+    assembly = TaskAssembly(request)
+    try:
+        assert assembly.acceptance.intent['sources'] == [dict(id='user:objective', text='Human revised objective', kind='objective')]
+    finally:
+        asyncio.run(assembly.close())
+
+
+@pytest.mark.parametrize('operation', ['resume', 'restart_task', 'revise_task', 'save_same_description'])
+def test_takeover_without_redefinition_keeps_original_intent(unified, operation):
+    service, facade, aid, _ = unified
+    facade.supervisor.scheduler.advance(aid, manual=True)
+    facade.supervisor.scheduler.advance(aid, manual=True)
+    work = facade.store.snapshot(aid)['work_packages'][0]
+    sid = work['session_id']
+    service.submit(sid, dict(command_id='pause-original', type='pause', payload={}))
+    original = deepcopy(service.snapshot(sid)['autonomy'])
+    facade.session_command(aid, sid, dict(command_id='take-original', type='takeover', expected_revision=facade.snapshot(aid)['revision']))
+    payload = {}
+    if operation == 'save_same_description':
+        operation = 'revise_task'
+        payload = dict(task=dict(objective='  ' + service.snapshot(sid)['task']['objective'] + '\n'))
+    service.submit(sid, dict(command_id='keep-original', type=operation, payload=payload))
+    assert service.snapshot(sid)['autonomy'] == original
+    assert not any(e['type'] == 'task.authority.revised' for e in service.events(sid))
+    from loom.service.agent import success_metadata
+    from loom.tasks.request import TaskRequest
+    from loom.tasks.success_contract import intent_record
+
+    state = service.store.snapshot(sid)
+    assert state['task_origin']['intent'] == work['intent']
+    # Even after controller ownership is removed, task provenance survives a fresh run.
+    state.pop('autonomy')
+    request = TaskRequest(state['task']['objective'], metadata=success_metadata(state, fresh_turn=True))
+    assert intent_record(request) == work['intent']
 
 
 @pytest.mark.parametrize("mistake", ["nested", "conflicting", "invalid_dependency"])

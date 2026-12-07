@@ -135,7 +135,9 @@ export function planningActivity(root,d,objective,state,view,phase,historicalSta
     box.append(element('p','agent-plan-next-check',`Next check: ${time(state?.next_review_at || latest.outcome.next_review_at,d.role.timezone)}`));
   const labels={requesting:'Waiting for the planning model',proposed:'Response received · validating the plan',
     rejected:'Response rejected',retrying:'Retrying with correction feedback',fallback:'Retrying with a compatible response format',
-    completed:'Plan validation passed',exhausted:'Correction attempts exhausted'};
+    completed:'Plan validation passed',exhausted:'Correction attempts exhausted',clarification:'Waiting for a direction decision'};
+  const rejectionKinds={invalid_json:'JSON syntax',invalid_schema:'Response format',plan_schema:'Response format',
+    plan_reference:'Requirement or evidence reference',plan_contract:'Plan contract',plan_direction:'Business direction'};
   const outcomes={planning:'Unfinished record',committed:'Decision recorded',failed:'Planning failed',superseded:'Inputs changed · attempt superseded'};
   const title=run=>run.kind==='work_plan'?'Work package planning':phaseNames[run===active?phase:runPhase(run)];
   const scope=run=>{
@@ -164,7 +166,10 @@ export function planningActivity(root,d,objective,state,view,phase,historicalSta
         : ['plan.finished','stage.planning.finished','planning.finished'].includes(event.type) ? outcomes[run.state] || 'Planning finished'
         : ['plan.rejected','stage.planning.failed'].includes(event.type) ? 'Planning failed' : null;
       const key=`${event.attempt || 0}:${text}`;
-      if(text && !seen.has(key)){add(event.at,`${event.attempt?`Attempt ${event.attempt} · `:''}${text}`);seen.add(key);}
+      if(text && !seen.has(key)){
+        const diagnosis=phase==='rejected'?` · ${rejectionKinds[event.code] || event.code || 'Validation'}${event.message?`: ${event.message.slice(0,300)}`:''}`:'';
+        add(event.at,`${event.attempt?`Attempt ${event.attempt} · `:''}${text}${diagnosis}`);seen.add(key);
+      }
     }
     if(run===active)add(run.stream?.updated_at,planningStatus(run));
     record.append(list);
@@ -177,7 +182,7 @@ export function planningActivity(root,d,objective,state,view,phase,historicalSta
       const outcome=run.outcome;
       const action={wait:'Waiting for the next check',request_input:'Waiting for an answer',complete_objective:'Objective completed',review_stage:'Stage review recorded'}[outcome.action];
       publication.append(element('strong','',action || 'Plan published'));
-      if(outcome.goal_count!=null)publication.append(element('p','',`${number(outcome.goal_count)} goals · ${number(outcome.work_package_count || 0)} work packages published`));
+      if(['propose_stage','work_plan'].includes(outcome.action) && outcome.goal_count!=null)publication.append(element('p','',`${number(outcome.goal_count)} goals · ${number(outcome.work_package_count || 0)} work packages published`));
       if(outcome.reason)publication.append(renderMarkdown(outcome.reason));
       if(outcome.work_package_count>0)publication.append(element('p','muted','Work packages have entered the dispatch queue; execution starts when dependencies and resources allow.'));
       else if(outcome.goal_count>0)publication.append(element('p','muted','Ready goals will be planned into work packages on a subsequent scheduling pass.'));

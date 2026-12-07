@@ -1,18 +1,13 @@
 from loom.tui.event_details import meaningful_fields, readable_event_details
 
 
-def test_proposal_uses_descriptions_from_new_plan_with_scope_and_command():
-    data = {"trace_id": "internal-trace", "at": "internal-time", "goal_digest": "internal-digest",
-        "acceptance": {"reason": "Preparing plan", "plan": {"criteria": [{"description": "Old criterion"}]}},
-        "proposal": {"criteria": [
-            {"id": "planet", "description": "Examine default orbital parameters", "scope": ["src/data/planets.ts"], "verifier": "semantic", "check": {}},
-            {"id": "test", "description": "Orbital tests pass", "verifier": "command", "check": {"input": {"argv": ["npm", "test"]}}},
-        ], "unresolved_requirements": ["Real-world source needed"]}}
-    detail = readable_event_details("acceptance.plan.proposed", data)
-    for expected in ("Examine default orbital parameters", "src/data/planets.ts", "Review the result", "npm test", "Real-world source needed"):
-        assert expected in detail
-    for omitted in ("Old criterion", "internal-trace", "internal-time", "internal-digest"):
-        assert omitted not in detail
+def test_proposal_shows_business_definition_and_excludes_transport_metadata():
+    data = dict(trace_id='internal', acceptance=dict(reason='Defining success'),
+        proposal=dict(requirements=[dict(description='Answer the question', satisfaction='Supported answer',
+            counterexample='Unsupported key conclusion', evidence_standard='Original sources')]))
+    detail = readable_event_details('acceptance.definition.proposed', data)
+    assert 'Answer the question' in detail and 'Unsupported key conclusion' in detail
+    assert 'internal' not in detail
 
 
 def test_nested_event_content_and_errors_remain_visible_without_metadata():

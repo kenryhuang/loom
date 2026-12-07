@@ -16,11 +16,12 @@ from loom.runtime.plugin_contracts import PluginManifest
 from loom.runtime.workflow import WorkflowController
 from loom.service.contracts import ServiceError, validate_create
 from loom.service.scheduler import ready_sessions
-from loom.tasks.assembly import TaskAssembly, default_plugin_registry, load_task_spec
+from loom.tasks.assembly import default_plugin_registry, load_task_spec
 from loom.tasks.request import TaskRequest, TaskRunOptions
 from loom.tasks.runner import make_task_context, run_generic_task
 from loom.tools.collections import ToolCollection
 from tests.acceptance_fakes import FixtureVerifier
+from tests.acceptance_fakes import prepared_assembly as TaskAssembly
 
 
 class AnswerProvider:
@@ -185,10 +186,10 @@ def test_restored_final_node_refreshes_controls_and_keeps_completion_available(h
 
 
 @pytest.mark.asyncio
-async def test_direct_answer_cannot_bypass_output_contract():
+async def test_plugin_output_configuration_is_not_a_business_gate():
     spec = {"workflow": {"plugin": "dynamic"}, "outputs": [{"kind": "report", "require_evidence_refs": True}]}
     result = await run_generic_task(TaskRequest("Research", task_spec=spec), provider=AnswerProvider())
-    assert result.ok and result.value.run_result.metrics.outcome == "paused"
+    assert result.ok and result.value.run_result.metrics.outcome == "pass"
 
 
 @pytest.mark.asyncio

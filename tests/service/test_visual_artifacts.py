@@ -92,7 +92,10 @@ def test_visual_acceptance_completes_in_durable_worker_and_images_survive_restar
         events = service.events(sid, limit=1000)
         assert sum(e['type'] == 'visual.capture.completed' for e in events) == 1
         assert sum(e['type'] == 'llm.requested' and e['payload'].get('acceptance_stage') == 'visual' for e in events) == 1
-        visual_ref = state["acceptance"]["results"][0]["visual_evidence"]
+        assessment_ref = state["acceptance"]["results"][0]["artifact"]
+        assessment = json.loads(service.store.read_artifact(sid, assessment_ref["sha256"]))
+        observed = next(e for e in assessment["evidence"] if e.get("method", {}).get("verifier") == "visual")
+        visual_ref = observed["observation"]["result"]["visual_evidence"]
         bundle = json.loads(service.store.read_artifact(sid, visual_ref["sha256"]))
         image = bundle["frames"][0]["artifact"]
         assert service.store.read_artifact(sid, image["sha256"]).startswith(b"\x89PNG")

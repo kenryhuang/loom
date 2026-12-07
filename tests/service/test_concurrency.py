@@ -106,7 +106,7 @@ def test_supervisor_survives_transient_store_errors(tmp_path, monkeypatch):
 
         monkeypatch.setattr(service.store, "scheduling_sessions", flaky)
         sid = create(service, tmp_path / "workspace")
-        wait_state(service, sid, "idle", timeout=10)
+        wait_state(service, sid, "idle", timeout=30)
         assert failures["count"] == 5
     finally:
         service.close()

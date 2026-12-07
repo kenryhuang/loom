@@ -85,8 +85,8 @@ test("runtime acceptance remains passed when independent verification receipts a
   const latest = {objective: "Check orbital speed"}; data.base.outcomes = [latest];
   latest.episode_id = "ep"; latest.status = "unverified"; latest.verification_count = 0;
   data.base.runtime_acceptance = {episode_id: "ep", line: 999, assurance: "model_judgment", state: {
-    state: "passed", plan: {criteria: [{id: "speed", description: "Compare orbital speed"}]},
-    results: [{criterion_id: "speed", status: "passed", reason: "Computed orbital values agree"}]}};
+    state: "passed", contract: {requirements: [{id: "speed", description: "Compare orbital speed"}]},
+    results: [{requirement_id: "speed", status: "satisfied", reason: "Computed orbital values agree"}]}};
   view.render(data);
   const outcome = root.querySelector('[data-detail="task-outcome"]');
   assert.match(outcome.textContent, /Runtime acceptancePassed · 1\/1 checks/i);

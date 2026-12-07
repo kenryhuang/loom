@@ -46,7 +46,9 @@ def goals():
 
 
 def single_package(agent, goal, context):
-    return {"work_packages": [{"objective": goal["objective"], "acceptance": goal["acceptance"], "reason": "Explicit user goal"}]}
+    return {"work_packages": [{"objective": goal["objective"],
+        "reason": "Explicit user goal",
+        "requirement_refs": [c["id"] for c in goal.get("acceptance_criteria", [])]}]}
 
 
 def evaluation_provider(_model):

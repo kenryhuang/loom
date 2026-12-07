@@ -452,9 +452,10 @@ class ManagedStep:
             )
             if self.assembly:
                 self.assembly.update_goal(cp["context"].goal)
-                self.assembly.acceptance.goal(cp["context"])
                 self.assembly.context = cp["context"]
                 try:
+                    await self.assembly.acceptance.apply_user_inputs(inputs, runtime)
+                    self.assembly.acceptance.goal(cp["context"])
                     await self.assembly.acceptance.prepare(cp["context"], runtime)
                     cp["context"] = self.assembly.project_acceptance(cp["context"])
                 except (ValueError, RuntimeError) as exc:
@@ -553,7 +554,8 @@ class ManagedStep:
             try:
                 await self.assembly.acceptance.prepare(cp["context"], runtime)
             except (ValueError, RuntimeError) as exc:
-                self.assembly.acceptance.data.update(state="blocked", reason=str(exc), cause_code=getattr(exc, 'code', 'ACCEPTANCE_PROTOCOL'))
+                self.assembly.acceptance.data.update(state="definition_blocked" if getattr(exc, 'code', '') == 'ACCEPTANCE_DEFINITION' else "verifier_error",
+                    reason=str(exc), cause_code=getattr(exc, 'code', 'ACCEPTANCE_PROTOCOL'))
                 await self.assembly.acceptance.emit(runtime, "acceptance.gate.blocked")
                 self._checkpoint(cp)
                 return self._result(cp, runtime, "paused", str(exc), reason_code=getattr(exc, 'code', 'ACCEPTANCE_PROTOCOL'))

@@ -49,7 +49,7 @@ def skip_work(facade, aid, wid, body):
             raise ServiceError("Only blocked execution work can be skipped", 409)
         carry = dict(type="skip_work", producer="human", work_package_id=wid,
                      objective=work["objective"], acceptance=deepcopy(work.get("acceptance_criteria", [])),
-                     verification=deepcopy(work.get("verification_plan", {})),
+                     intent=deepcopy(work.get("intent", {})),
                      blocker=deepcopy(work.get("blocker")), reason=work.get("blocked_reason"),
                      instruction="Reconsider how to meet these unfinished acceptance goals in the next plan; skipping is not acceptance.")
         state["answers"].append(carry)

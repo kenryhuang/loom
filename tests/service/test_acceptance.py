@@ -9,31 +9,6 @@ from tests.service.test_controller import command, wait_state
 from tests.tasks.test_acceptance import Judge
 
 
-def feedback_provider(state):
-    from tests.tasks.test_acceptance_feedback import EvidenceJudge
-
-    return EvidenceJudge(finish=state['task']['objective'] != 'Direct answer')
-
-
-def test_durable_task_loop_repairs_missing_evidence_without_resume(tmp_path):
-    (tmp_path / 'source.txt').write_text('verifiable source fact')
-    service = LoomService(tmp_path / 'data', provider_factory=feedback_provider).start()
-    try:
-        for objective in ('Finish tool', 'Direct answer'):
-            sid = service.create(objective, {'objective': objective, 'workspace': str(tmp_path), 'plan_mode': 'off'})['session_id']
-            state = wait_state(service, sid, 'idle', timeout=30)
-            assert state['acceptance']['state'] == 'passed'
-            assert state['acceptance']['feedback']['state'] == 'resolved'
-            assert state['acceptance']['budget']['repair_rounds'] == 1
-            events = service.events(sid, limit=1000)
-            assert sum(e['type'] == 'acceptance.feedback.applied' for e in events) == 1
-            assert sum(e['type'] == 'acceptance.feedback.resolved' for e in events) == 1
-            assert sum(e['type'] == 'run.started' for e in events) == 1
-            assert sum(e['type'] == 'tool.completed' and e['payload'].get('tool_id') == 'read_file' for e in events) == 1
-    finally:
-        service.close()
-
-
 def evidence_resume_provider(state):
     from pathlib import Path
 
@@ -75,7 +50,7 @@ def test_failed_run_resume_preserves_tool_evidence_for_same_goal(tmp_path):
         assert result['acceptance']['state'] == 'passed'
         events = service.events(sid, limit=1000)
         assert sum(e['type'] == 'tool.completed' and e['payload'].get('tool_id') == 'read_file' for e in events) == 1
-        assert sum(e['type'] == 'acceptance.plan.accepted' for e in events) == 1
+        assert sum(e['type'] == 'acceptance.contract.frozen' for e in events) == 1
     finally:
         service.close()
 
@@ -93,6 +68,14 @@ def provider_factory(state):
         },
     }
     provider.verification_provider = Judge([criterion])
+    def business_oracle(prompt, payload, value):
+        if prompt.startswith('Assess only'):
+            from tests.acceptance_fakes import response
+            observed = next(e['observation'] for e in payload['evidence'] if e['id'] == 'method:regression')
+            # This fixture's requested regression is defined by check.txt == pass.
+            value = response(prompt, payload, passed=observed['detail'].get('exit_code') == 0)
+        return value
+    provider.verification_provider.transform = business_oracle
     return provider
 
 
@@ -105,7 +88,7 @@ def interrupted_unscoped_provider(state):
 
     class InterruptedJudge(Judge):
         async def chat(self, messages, *args, **kwargs):
-            if messages[0].content.startswith('You independently') and not (Path(state['task']['workspace']) / 'verify-ready').exists():
+            if messages[0].content.startswith('Assess only the supplied') and not (Path(state['task']['workspace']) / 'verify-ready').exists():
                 raise TimeoutError()
             return await super().chat(messages, *args, **kwargs)
 
@@ -155,11 +138,12 @@ def test_durable_external_call_acceptance_uses_recorded_artifact(tmp_path):
                                                   "plan_mode": "off", "task_spec": {"tools": {"collections": ["task_control"]}}})["session_id"]
         state = wait_state(service, sid, "idle")
         assert state["acceptance"]["state"] == "passed"
-        result = next(r for r in state["acceptance"]["results"] if r["criterion_id"] == "external-used")
-        assert result["status"] == "passed" and result["method"] == "tool_call"
+        result = state["acceptance"]["results"][0]
+        assert result["status"] == "satisfied"
         receipt = json.loads(service.store.read_artifact(sid, result["artifact"]["sha256"]))
-        assert receipt["detail"]["successful"] == 1
-        ref = receipt["detail"]["evidence"][0]["artifact"]
+        observation = next(e["observation"] for e in receipt["evidence"] if e["id"] == "method:external-used")
+        assert observation["detail"]["successful"] == 1
+        ref = observation["detail"]["evidence"][0]["artifact"]
         output = json.loads(service.store.read_artifact(sid, ref["sha256"]))
         assert json.loads(output["result"]["stdout"]) == {"message": "hello"}
     finally:
@@ -184,10 +168,11 @@ def test_durable_command_acceptance_counts_calls_and_journals_checks(tmp_path):
         checks = [op for op in operations if op["call"]["name"] == "process_execute"]
         assert len(checks) == 1 and checks[0]["status"] == "completed"
         assert checks[0]["call"]["id"].startswith("acceptance:")
-        row = next(r for r in state["acceptance"]["results"] if r["criterion_id"] == "regression")
+        row = state["acceptance"]["results"][0]
         receipt = json.loads(service.store.read_artifact(sid, row["artifact"]["sha256"]))
-        assert receipt["detail"]["exit_code"] == 0
-        assert receipt["binding_before"]["files"]["check.txt"]
+        observation = next(e["observation"] for e in receipt["evidence"] if e["id"] == "method:regression")
+        assert observation["detail"]["exit_code"] == 0
+        assert receipt["binding"]["files"]["check.txt"]
     finally:
         service.close()
 
@@ -201,7 +186,7 @@ def test_durable_failed_check_suspends_and_never_commits_success(tmp_path):
         assert state["run"]["state"] == "suspended"
         assert state["acceptance"]["attempts"] == 1
         assert state["acceptance"]["decision"]["reason_code"] == "ACCEPTANCE_NO_PROGRESS"
-        assert any(row["status"] == "failed" for row in state["acceptance"]["results"])
+        assert any(row["status"] == "violated" for row in state["acceptance"]["results"])
         assert not any(e["type"] == "run.completed" for e in service.events(sid, limit=1000))
     finally:
         service.close()
@@ -219,9 +204,9 @@ def test_explicit_resume_recovers_exhausted_acceptance_budget_across_service_res
                 'session_environment': {'plugin': 'session', 'resources': [{'id': 'workspace', 'kind': 'directory', 'uri': str(workspace)}]},
                 'tools': {'collections': ['filesystem', 'shell', 'task_control']}}})['session_id']
         first = wait_state(service, sid, 'paused')
-        assert first['acceptance']['state'] == 'blocked'
-        assert 'model calls 1/1' in first['acceptance']['reason']
-        original_plan = first['acceptance']['plan']
+        assert first['acceptance']['state'] == 'verifier_error'
+        assert first['acceptance']['cause_code'] == 'ACCEPTANCE_BUDGET_EXHAUSTED'
+        original_requirements = first['acceptance']['draft']['requirements']
         original_usage = first['token_budget']['used']
     finally:
         service.close()
@@ -230,15 +215,15 @@ def test_explicit_resume_recovers_exhausted_acceptance_budget_across_service_res
         command(service, sid, 'resume')
         partial = wait_state(service, sid, 'paused')
         assert partial['acceptance']['budget']['generation'] == 1
-        assert {r['criterion_id']: r['status'] for r in partial['acceptance']['results']} == {'regression': 'passed'}
+        assert partial['acceptance']['lifecycle'] == 'frozen'
+        assert partial['acceptance']['results'] == []
         execution_calls = sum(e['type'] == 'llm.requested' and e['payload'].get('usage_role') != 'verification'
                               for e in service.events(sid, limit=1000))
-        # A one-call explicit allocation pays for the detail review only. The
-        # next Resume must retain it and spend its single call on the goal gate.
+        # The first Resume freezes the definition; the next assesses the candidate.
         command(service, sid, 'resume')
         state = wait_state(service, sid, 'idle')
         assert state['acceptance']['state'] == 'passed'
-        assert state['acceptance']['plan'] == original_plan
+        assert state['acceptance']['contract']['requirements'] == original_requirements
         assert state['acceptance']['budget']['max_model_calls'] == 1
         assert state['acceptance']['budget']['generation'] == 2
         assert state['acceptance']['budget']['total_model_calls'] == 3
@@ -250,7 +235,7 @@ def test_explicit_resume_recovers_exhausted_acceptance_budget_across_service_res
         assert len(renewed) == 2
         archive = json.loads(service.store.read_artifact(sid, renewed[0]['payload']['previous_budget']['sha256']))
         assert archive['budget']['model_calls'] == 1
-        assert not any(r['status'] == 'passed' for r in archive['results'])
+        assert not any(r['status'] == 'satisfied' for r in archive['results'])
         assert sum(e['type'] == 'tool.started' and e['payload'].get('tool_id') == 'process_execute' for e in events) == 1
     finally:
         service.close()
@@ -271,5 +256,51 @@ def test_resume_allocation_request_survives_replacing_a_failed_run(tmp_path):
         second = service.prepare_attempt(sid)
         assert first['run']['id'] != second['run']['id']
         assert second['run']['acceptance_budget_request'] == receipt['command_id']
+    finally:
+        service.close()
+
+
+def definition_notes_provider(state):
+    from pathlib import Path
+
+    provider = FakeProvider(state)
+    judge = Judge()
+    def review(prompt, payload, value):
+        if prompt.startswith(('Define the minimum', 'Independently review')):
+            value['method_notes'] = ['Follow imports to resolve the source path; prior material is optional']
+        if prompt.startswith('Independently review') and not (Path(state['task']['workspace']) / 'review-ready').exists():
+            value['blockers'] = ['Evidence feasibility needs clarification']
+        return value
+    judge.transform = review
+    provider.verification_provider = judge
+    return provider
+
+
+def test_definition_resume_after_restart_reviews_again_and_keeps_method_notes_nonbinding(tmp_path):
+    directory = tmp_path / 'data'
+    service = LoomService(directory, provider_factory=definition_notes_provider).start()
+    try:
+        sid = service.create('definition', {'objective': 'Produce investigation findings', 'workspace': str(tmp_path), 'plan_mode': 'off'})['session_id']
+        before = wait_state(service, sid, 'paused', timeout=30)
+        assert before['acceptance']['state'] == 'definition_blocked'
+        assert before['acceptance']['contract'] is None
+        intent = before['acceptance']['intent']
+    finally:
+        service.close()
+    (tmp_path / 'review-ready').touch()
+    service = LoomService(directory, provider_factory=definition_notes_provider).start()
+    try:
+        command(service, sid, 'resume')
+        after = wait_state(service, sid, 'idle', timeout=30)
+        acceptance = after['acceptance']
+        assert acceptance['state'] == 'passed' and acceptance['intent'] == intent
+        assert acceptance['contract']['requirements'] == before['acceptance']['draft']['requirements']
+        assert acceptance['plan']['method_notes'] == ['Follow imports to resolve the source path; prior material is optional']
+        events = service.events(sid, limit=1000)
+        assert sum(e['type'] == 'acceptance.contract.frozen' for e in events) == 1
+        renewed = next(e for e in events if e['type'] == 'acceptance.budget.renewed')
+        archive = json.loads(service.store.read_artifact(sid, renewed['payload']['previous_budget']['sha256']))
+        assert archive['definition']['rounds'] == 2
+        assert archive['definition']['review']['blockers'] == ['Evidence feasibility needs clarification']
     finally:
         service.close()

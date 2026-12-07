@@ -102,9 +102,9 @@ export function builtinRenderers() {
       }))
     .register("acceptance-round", isAcceptanceRound, acceptanceDescriptor)
     .register("verification-artifact", event => event.type === "artifact.created" &&
-      ["verification_evidence", "verification", "visual_evidence"].includes(event.payload.artifact?.kind), event => ({
-        key: event.payload.artifact.kind === "verification_evidence" ? `verification-evidence:${event.run_id}` : `event:${event.seq}`,
-        aggregate: event.payload.artifact.kind === "verification_evidence", kind: "artifact", summary: "Verification evidence saved",
+      ["business_assessment", "evidence_observation", "targeted_evidence", "visual_evidence"].includes(event.payload.artifact?.kind), event => ({
+        key: event.payload.artifact.kind === "business_assessment" ? `verification-evidence:${event.run_id}` : `event:${event.seq}`,
+        aggregate: event.payload.artifact.kind === "business_assessment", kind: "artifact", summary: "Verification evidence saved",
         artifact: event.payload.artifact, details: event.payload,
       }))
     .register(

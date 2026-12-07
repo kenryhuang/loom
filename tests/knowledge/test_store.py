@@ -206,7 +206,7 @@ async def test_knowledge_reader_is_bounded_scoped_and_distinguishes_document_che
 
 @pytest.mark.asyncio
 async def test_knowledge_evidence_satisfies_research_contract_and_survives_restore(tmp_path):
-    from loom.tasks.assembly import TaskAssembly
+    from tests.acceptance_fakes import prepared_assembly as TaskAssembly
 
     store = KnowledgeStore(tmp_path)
     base = store.create({"name": "References"})
@@ -216,14 +216,14 @@ async def test_knowledge_evidence_satisfies_research_contract_and_survives_resto
         "outputs": [{"kind": "report", "format": "markdown", "require_evidence_refs": True, "require_verified_sources": True}],
     })
     assembly = TaskAssembly(request, plan_mode="off")
-    assert assembly.output_error()
+    assert not assembly._verified_sources
     await assembly.handlers()["knowledge_search"]({"query": "zzzznonexistent"})
-    assert assembly.output_error()  # An empty search is not evidence.
+    assert not assembly._verified_sources  # An empty search is not evidence.
     result = await assembly.handlers()["knowledge_search"]({"query": "Alpha"})
     assert result.ok
-    assert assembly.output_error() is None
+    assert assembly._verified_sources
     restored = TaskAssembly(request, plan_mode="off")
     restored.restore(assembly.snapshot())
-    assert restored.output_error() is None
+    assert restored._verified_sources
     await assembly.close()
     await restored.close()

@@ -128,7 +128,7 @@ async def verify_visual(controller, criterion, runtime):
         protocol, validate = visual_protocol(criterion, frames)
         payload = {"goal": controller.data["goal"], "criterion": criterion, "schema": protocol.schema, "previous_acquisitions": history,
                    "evidence": {k: v for k, v in bundle.items() if k not in {"source_binding"}},
-                   "original_requirements": list(controller.data.get("original_requirements", {}).values())}
+                   "success_contract": controller.data["contract"]}
         judged = await controller.structured(runtime, "visual", VISUAL_PROMPT, payload, protocol, validate, provider=provider, images=images)
         assembly.browser.validate_binding(bundle.get("source_binding") or {})
         judgment_ref = assembly.publish_artifact({"judgment": judged, "evidence": ref, "model": provider.model,

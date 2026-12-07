@@ -12,6 +12,13 @@ from loom.tasks.request import TaskRequest
 from loom.tasks.runner import _create_provider, make_task_context, make_task_loop
 
 
+def success_metadata(state, *, fresh_turn):
+    """Controller ownership and a freshly saved description do not confer user authority."""
+    origin = state.get('task_origin') or {}
+    retained = (state.get('acceptance') or {}).get('intent') if not fresh_turn else None
+    return dict(success_intent=retained or origin.get('intent'), objective_origin=origin.get('producer'))
+
+
 async def execute(state, bridge, config_path, provider_factory, plugin_registry_factory=None):
     # Consume the initial input before assembling capabilities and workflow.
     # A completed run's follow-up is a new goal, not more text on its old goal.
@@ -39,7 +46,8 @@ async def execute(state, bridge, config_path, provider_factory, plugin_registry_
         task["objective"],
         workspace=task["workspace"],
         task_spec=task.get("task_spec"),
-        metadata={"knowledge_base_ids": task.get("knowledge_base_ids", []), "knowledge_directory": state.get("knowledge_directory"),
+        metadata={**success_metadata(state, fresh_turn=fresh_turn),
+                  "knowledge_base_ids": task.get("knowledge_base_ids", []), "knowledge_directory": state.get("knowledge_directory"),
                   "knowledge_config_path": config_path, "external_tool_bindings": task.get("external_tool_bindings", []),
                   "external_tools_directory": state.get("external_tools_directory"),
                   "memory_database": state.get("memory_database"), "autonomy": state.get('autonomy'),
@@ -113,14 +121,6 @@ async def _execute_assembled(state, bridge, provider, request, assembly):
             },
         )
     context = bridge.checkpoint["context"] if bridge.checkpoint else replace(context, run_id=state["run"]["id"])
-    if assembly.acceptance_policy and (context.metadata or {}).get("profile") == "project_audit":
-        # Migrate old diagnosis checkpoints that accidentally inherited the audit contract.
-        context = replace(context, identity=initial.identity, goal=replace(context.goal, criteria=initial.goal.criteria),
-                          metadata={**(context.metadata or {}), "profile": "general", "blueprint": initial.metadata["blueprint"]})
-        if bridge.checkpoint:
-            bridge.checkpoint["context"] = context
-            bridge.checkpoint.pop("visible_tool_ids", None)
-            bridge.checkpoint.pop("output_retries", None)
     bridge.assembly_revision = state["run"].get("assembly_update_pending")
     rebind = bool(bridge.assembly_revision)
     tool_extension = state["run"].get("tool_extension_pending")

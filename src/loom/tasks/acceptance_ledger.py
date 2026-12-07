@@ -25,7 +25,7 @@ def dependencies(binding, kind, inputs):
     scopes = [p for c in criteria for p in c['scope']]
     files = {p: value for p, value in binding['files'].items()
              if any(p == scope or p.startswith(scope.rstrip('/') + '/') for scope in scopes)}
-    value = {k: binding.get(k) for k in ('goal', 'plan', 'environment', 'source_preservation', 'task_episode_id')}
+    value = {k: binding.get(k) for k in ('goal', 'plan', 'environment', 'contract', 'task_episode_id')}
     value['files'] = files
     if kind != 'check' or any(c['verifier'] not in {'command', 'artifact'} for c in criteria):
         value.update(candidate=binding.get('candidate'), evidence=binding.get('evidence'))
@@ -96,11 +96,7 @@ class VerificationLedger:
                 continue
             seen.add(ref['sha256'])
             content = self.read(ref)
-            if ref.get('kind', '').startswith(('verification', 'visual')):
-                if ref.get('kind') == 'verification_evidence' and isinstance(content, dict) and 'criteria' in content:
-                    from loom.tasks.acceptance_sources import validate_receipt
-
-                    validate_receipt(content, self.assembly)
+            if ref.get('kind', '').startswith(('verification', 'visual', 'business_assessment', 'evidence_observation')):
                 self.validate_sources(content, seen)
 
     def plan(self, kind, identity, factory):
@@ -174,10 +170,10 @@ def record_activity(gate, kind, fields):
     if not kind.startswith(('verification.', 'acceptance.gate.')):
         return
     current = gate.data.get('verification_activity', {})
-    ids = fields.get('criterion_ids') or ([fields['criterion_id']] if fields.get('criterion_id') else [])
+    ids = fields.get('requirement_ids') or ([fields['requirement_id']] if fields.get('requirement_id') else [])
     if kind in {'verification.started', 'verification.batch.started', 'verification.selection.started', 'verification.pages.planned'}:
-        stage = fields.get('stage') or ('select_evidence' if 'selection' in kind else 'verify_page' if 'pages' in kind else 'check')
-        current = {'stage': stage, 'criterion_ids': ids, 'state': 'running'}
+        stage = fields.get('stage') or ('select_evidence' if 'selection' in kind else 'observe_evidence' if 'pages' in kind else 'check')
+        current = {'stage': stage, 'requirement_ids': ids, 'state': 'running'}
         if fields.get('page'):
             current['page'] = deepcopy(fields['page'])
         if 'pages' in fields:
@@ -192,7 +188,7 @@ def record_activity(gate, kind, fields):
                 current[key] = deepcopy(fields[key])
     elif kind == 'verification.completed':
         row = fields['result']
-        current = {'stage': 'verify', 'criterion_ids': [row['criterion_id']], 'state': row['status'], 'reason': row.get('reason')}
+        current = {'stage': 'verify', 'requirement_ids': [row['requirement_id']], 'state': row['status'], 'reason': row.get('reason')}
     elif kind.startswith('acceptance.gate.'):
         current = {**current, 'state': gate.data['state'], 'reason': gate.data.get('reason')}
     else:

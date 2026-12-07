@@ -16,6 +16,7 @@ from loom.optimize.cli import main as optimize_main
 from loom.optimize.control import OptimizeRunControl
 from loom.optimize.tui_state import OptimizeTuiCollector
 from loom.optimize.ui import JsonObserver, OptimizeTuiObserver
+from tests.acceptance_fakes import response as acceptance_response
 
 
 @dataclass
@@ -32,6 +33,14 @@ class FakeProvider:
         if self.fail_once:
             self.fail_once = False
             raise RuntimeError(f"interrupted {self.role} call")
+        if self.role == "solver":
+            try:
+                payload = json.loads(messages[1].content)
+            except (IndexError, ValueError):
+                payload = {}
+            verified = acceptance_response(messages[0].content, payload)
+            if verified is not None:
+                return ok(LlmResponse(content=json.dumps(verified), usage=TokenUsage(2, 3, 5)))
         if self.role == "proposer":
             if self.proposal_surface == "agent.system_prompt":
                 operation = {
@@ -461,15 +470,15 @@ async def test_pause_after_completed_pair_resumes_without_repeating_paid_trial_s
     paused = await run_optimize(options, observer=PauseAfterFirstPair(), control=control)
 
     assert paused.ok and paused.value.disposition == "paused"
-    assert len(providers["solver"].messages) == 2
+    assert len(providers["solver"].messages) == 8
 
     resumed = await run_optimize(options, control=OptimizeRunControl())
 
     assert resumed.ok and resumed.value.disposition == "promoted"
     # 27 frozen pairs across discovery/validation/holdout, two solver sides
-    # each. The first two calls must be restored from durable trial-side
-    # checkpoints rather than paid for again.
-    assert len(providers["solver"].messages) == 54
+    # each, with definition, independent review, solver and assessment calls.
+    # The first eight calls must be restored rather than paid for again.
+    assert len(providers["solver"].messages) == 216
     assert len(providers["proposer"].messages) == 1
     trial_checkpoints = list(output.glob("opt_*/evidence/trial-sides/**/*.json"))
     assert len(trial_checkpoints) == 54
@@ -479,7 +488,7 @@ async def test_pause_after_completed_pair_resumes_without_repeating_paid_trial_s
     experiment_artifact = discovery_checkpoint.parents[3] / "campaign" / "artifacts" / experiment_ref["relative_path"]
     experiment = json.loads(experiment_artifact.read_text(encoding="utf-8"))["bundle"]
     assert experiment["usage"]["task_side_runs"] == 30
-    assert experiment["usage"]["solver_tokens"] == 150
+    assert experiment["usage"]["solver_tokens"] == 150  # Verification usage is accounted separately.
 
 
 @pytest.mark.asyncio
@@ -637,7 +646,7 @@ def test_optimize_resume_reuses_published_validation_experiment(tmp_path: Path, 
     capsys.readouterr()
     all_solver_calls = Counter(tuple(message.content for message in call) for call in providers["solver"].messages)
     assert all(all_solver_calls[call] == count for call, count in completed_solver_calls.items())
-    assert len(providers["solver"].messages) - call_count == 12
+    assert len(providers["solver"].messages) - call_count == 48
 
 
 def test_optimize_approval_is_explicit_and_resumes_to_promotion(tmp_path: Path, monkeypatch, capsys):

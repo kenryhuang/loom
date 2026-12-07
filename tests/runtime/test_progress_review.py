@@ -69,7 +69,7 @@ async def test_finish_during_review_completes_and_blocks_stale_tools(tmp_path):
 
 @pytest.mark.asyncio
 async def test_review_cannot_finish_without_required_source_verification():
-    from loom.tasks.assembly import TaskAssembly
+    from tests.acceptance_fakes import prepared_assembly as TaskAssembly
 
     request = TaskRequest(
         "Read https://example.org/ and summarize the source",

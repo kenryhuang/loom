@@ -759,6 +759,80 @@ test('Execution reassessment submits the exact work and agent revision',async()=
  }finally{view.close();dom.window.close();}
 });
 
+test('Recovery uses the latest snapshot when an editor keeps an older button mounted',async()=>{
+ const data=fixture();data.revision=17;data.work_packages=[{id:'w',state:'blocked',objective:'Verify delivery'}];
+ const posts=[];
+ const {dom,view}=setup({json:async(path,options)=>{
+  if(options?.body)posts.push(options.body);
+  return structuredClone(path==='/v1/agents'?{agents:[data]}:data);
+ }});
+ try{
+  await view.open();await view.select('a');view.tab='Work';view.render();
+  const recover=[...view.root.querySelectorAll('button')].find(b=>b.textContent==='Re-evaluate recovery');
+  const editor=document.createElement('textarea');view.root.append(editor);editor.focus();
+  data.revision=18;await view.refresh();
+  assert.ok(recover.isConnected);assert.equal(view.detail.revision,18);
+  recover.click();await tick();
+  assert.equal(posts.length,1);assert.equal(posts[0].expected_revision,18);
+  assert.equal(posts[0].payload.work_package_id,'w');
+ }finally{view.close();dom.window.close();}
+});
+
+test('Recovery cannot be submitted twice while its first request or refreshed button is pending',async()=>{
+ const data=fixture();data.work_packages=[{id:'w',state:'blocked',objective:'Verify delivery'}];
+ const posts=[];let release;
+ const {dom,view}=setup({json:async(path,options)=>{
+  if(options?.body){posts.push(options.body);return new Promise(resolve=>release=resolve);}
+  return structuredClone(path==='/v1/agents'?{agents:[data]}:data);
+ }});
+ try{
+  await view.open();await view.select('a');view.tab='Work';view.render();
+  const recover=()=>[...view.root.querySelectorAll('button')].find(b=>b.textContent==='Re-evaluate recovery');
+  const first=recover();first.click();assert.ok(first.disabled);first.click();
+  data.revision++;await view.refresh();recover().click();
+  assert.equal(posts.length,1);
+  release(data);await tick();assert.equal(view.pendingAction,null);
+ }finally{release?.(data);view.close();dom.window.close();}
+});
+
+test('A recovery conflict refreshes state without automatically replaying the command',async()=>{
+ const data=fixture();data.revision=17;data.work_packages=[{id:'w',state:'blocked',objective:'Verify delivery'}];
+ const posts=[];
+ const {dom,view}=setup({json:async(path,options)=>{
+  if(options?.body){
+   posts.push(options.body);
+   if(posts.length===1){data.revision=18;throw Object.assign(new Error('Revision conflict; current revision is 18'),{status:409});}
+  }
+  return structuredClone(path==='/v1/agents'?{agents:[data]}:data);
+ }});
+ try{
+  await view.open();await view.select('a');view.tab='Work';view.render();
+  const recover=()=>[...view.root.querySelectorAll('button')].find(b=>b.textContent==='Re-evaluate recovery');
+  recover().click();await tick();
+  assert.equal(posts.length,1);assert.equal(view.detail.revision,18);
+  assert.match(view.root.querySelector('.agent-error').textContent,/Revision conflict/);
+  recover().click();await tick();
+  assert.equal(posts.length,2);assert.equal(posts[1].expected_revision,18);
+  assert.notEqual(posts[0].command_id,posts[1].command_id);
+ }finally{view.close();dom.window.close();}
+});
+
+test('An older recovery button cannot act on a task that has already succeeded',async()=>{
+ const data=fixture();data.work_packages=[{id:'w',state:'blocked',objective:'Verify delivery'}];let posts=0;
+ const {dom,view}=setup({json:async(path,options)=>{
+  if(options?.body)posts++;
+  return structuredClone(path==='/v1/agents'?{agents:[data]}:data);
+ }});
+ try{
+  await view.open();await view.select('a');view.tab='Work';view.render();
+  const recover=[...view.root.querySelectorAll('button')].find(b=>b.textContent==='Re-evaluate recovery');
+  const editor=document.createElement('textarea');view.root.append(editor);editor.focus();
+  data.revision++;data.work_packages[0].state='succeeded';await view.refresh();
+  recover.click();await tick();
+  assert.equal(posts,0);assert.match(view.root.querySelector('.agent-error').textContent,/no longer needs recovery/);
+ }finally{view.close();dom.window.close();}
+});
+
 test('Goal work packages link to their session and show execution metrics',()=>{
  const {dom,view}=setup({});const root=document.createElement('div');
  try{
@@ -911,6 +985,32 @@ test('Planning block opens the active phase, preserves expansion and updates its
  }finally{view.close();dom.window.close();}
 });
 
+
+test('Planning direction conflicts show a pending question and submit a revision-checked answer',async()=>{
+ const data=fixture();data.planning_engine=2;data.view='goals';let sent;
+ data.role.long_term_objectives=[{id:'primary',desired_outcome:'Improve navigation',stage_planning:{mode:'autonomous'}}];
+ data.objective_planning=[{objective_id:'primary',revision:7,state:'awaiting_input',question:{id:'direction',revision:7,
+  text:'Prioritize loading speed or selection feedback?',options:['Loading speed','Selection feedback']}}];
+ data.planning_activity=[{id:'run-question',objective_id:'primary',kind:'unified_plan',state:'committed',
+  outcome:{action:'request_input',reason:'The proposed delivery repeats existing work',goal_count:0,work_package_count:0},
+  events:[{type:'plan.protocol.rejected',attempt:2,code:'plan_direction',message:'Existing navigation result overlaps'},
+   {type:'plan.protocol.clarification',attempt:2}]}];
+ const {dom,view}=setup({json:async(path,options)=>{
+  if(options?.body){sent=options.body;return {};}
+  return path==='/v1/agents'?{agents:[data]}:data;
+ }});
+ try{
+  await view.open();await view.select('a');await view.changeTab('Goals');
+  assert.match(view.root.textContent,/Business direction: Existing navigation result overlaps/);
+  assert.match(view.root.textContent,/Waiting for a direction decision/);
+  assert.match(view.root.textContent,/Prioritize loading speed or selection feedback/);
+  assert.doesNotMatch(view.root.textContent,/Planning failed|0 work packages published/);
+  view.root.querySelector('[name="answer"]').value='Loading speed';
+  [...view.root.querySelectorAll('button')].find(b=>b.textContent==='Submit stage answer').click();await tick();
+  assert.equal(sent.type,'answer');assert.equal(sent.expected_revision,7);
+  assert.equal(sent.question_id,'direction');assert.equal(sent.question_revision,7);assert.equal(sent.answer,'Loading speed');
+ }finally{view.close();dom.window.close();}
+});
 
 test('Planning separates the leased run from history and formats published tasks without exposing raw drafts',async()=>{
  const data=fixture();data.planning_engine=2;data.view='goals';

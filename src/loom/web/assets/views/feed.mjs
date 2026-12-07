@@ -677,7 +677,7 @@ export class FeedView {
     const activity = this.presenters.present(descriptor, {
       workspace: this.snapshot?.task.workspace,
     });
-    if (activity.kind === "acceptance" && activity.state === "failed" && !record.failureExpanded) {
+    if (activity.kind === "acceptance" && ["failed", "paused"].includes(activity.state) && !record.failureExpanded) {
       if (this.detailMode !== false) record.node.open = true;
       record.failureExpanded = true;
     }

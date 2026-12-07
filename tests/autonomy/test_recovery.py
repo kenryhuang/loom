@@ -22,18 +22,15 @@ def dispatched(agent_service):
     return service, facade, aid, facade.snapshot(aid)["sessions"][0]["session_id"]
 
 
-def test_historical_command_tool_targets_require_reverification_not_tool_installation():
+def test_evidence_targets_never_authorize_tool_installation():
     from loom.tasks.recovery import assess
 
     state = dict(task=dict(objective='Run lint and build'), run=dict(id='run'), acceptance=dict(
-        state='blocked', results=[dict(criterion_id='goal', status='blocked', gap=dict(
-            kind='missing_evidence', targets=[dict(kind='tool', value='npm run build'),
-                                             dict(kind='tool', value='shell_execute')]))]))
+        state='awaiting_evidence', issues=[dict(kind='method_issue', requirement_ids=['build'],
+            targets=[dict(kind='tool', value='npm run build'), dict(kind='tool', value='shell_execute')])]))
     report = assess(state)
-    assert report['mode'] == 'reassemble'
-    assert any(c['code'] == 'ACCEPTANCE_PROTOCOL' for c in report['causes'])
-    required = [c['details']['tool_ids'] for c in report['causes'] if c['code'] == 'TOOLS_REQUIRED']
-    assert required == [['shell_execute']]
+    assert report['mode'] == 'manual'
+    assert report['reset'] == []
 
 
 def test_pause_resume_and_cancel_survive_acknowledgement_loss(agent_service):

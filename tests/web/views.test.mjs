@@ -976,8 +976,8 @@ test("acceptance panel renders current checks, evidence links and clears previou
   const dom = setup(), root = document.getElementById("panels"), opened = [];
   const panels = new PanelsView(root, builtinPanels(), {artifact: id => opened.push(id)});
   const current = {...state(), acceptance_run_id: "run", acceptance_current_check: "Checking regression",
-    acceptance: {state: "needs_repair", reason: "Test failed", plan: {criteria: [{id: "test", description: "Regression passes", verifier: "command"}]},
-      results: [{criterion_id: "test", status: "failed", reason: "Exit code 1", artifact: {sha256: "proof"}}]}};
+    acceptance: {state: "needs_repair", reason: "Test failed", contract: {requirements: [{id: "test", description: "Regression passes", verifier: "command"}]},
+      results: [{requirement_id: "test", status: "violated", reason: "Exit code 1", artifact: {sha256: "proof"}}]}};
   panels.update(current);
   const panel = root.querySelector('[data-panel="acceptance"]');
   assert.match(panel.textContent, /Needs repair/);
@@ -998,8 +998,8 @@ test('acceptance shows its actual allocation separately from context input and r
     budget: {generation: 1, model_calls: 6, max_model_calls: 20, elapsed_seconds: 109, max_seconds: 600,
       failed_attempts: 1, max_failed_attempts: 3, previous: {sha256: 'old-allocation'}, renewal: 'Resume renews the bounded allocation.'},
     input_budget: {estimated_input_tokens: 5218, max_input_tokens: 600000, context_window_percent: 60, context_source: 'configured'},
-    plan: {criteria: [{id: 'build', description: 'Build passes', verifier: 'command'}]},
-    results: [{criterion_id: 'build', status: 'blocked', deferred: true, reason: 'Outcome review is deferred'}]};
+    contract: {requirements: [{id: 'build', description: 'Build passes', verifier: 'command'}]},
+    results: [{requirement_id: 'build', status: 'undetermined', deferred: true, reason: 'Outcome review is deferred'}]};
   panels.update({...state(), acceptance_run_id: 'run', acceptance});
   const panel = document.querySelector('[data-panel="acceptance"]');
   assert.match(panel.textContent, /Model calls 6 \/ 20.*Time 109 \/ 600s.*Failed candidates 1 \/ 3.*Allocation 2/);
@@ -1025,21 +1025,21 @@ test('acceptance checklist distinguishes outcomes, deferred review and active ch
   const criteria = ['passed', 'pending', 'blocked', 'failed', 'deferred', 'checking', 'stale'].map(id =>
     ({id, description: `Criterion ${id}`, verifier: 'semantic'}));
   const results = [
-    {criterion_id: 'passed', status: 'passed'},
-    {criterion_id: 'blocked', status: 'blocked', reason: 'Screenshot unavailable'},
-    {criterion_id: 'failed', status: 'failed', reason: 'Expected assertion failed', artifact: {sha256: 'failure-proof'}},
-    {criterion_id: 'deferred', status: 'blocked', deferred: true, reason: 'Waiting for outcome review'},
-    {criterion_id: 'stale', status: 'stale'},
+    {requirement_id: 'passed', status: 'satisfied'},
+    {requirement_id: 'blocked', status: 'undetermined', reason: 'Screenshot unavailable'},
+    {requirement_id: 'failed', status: 'violated', reason: 'Expected assertion failed', artifact: {sha256: 'failure-proof'}},
+    {requirement_id: 'deferred', status: 'undetermined', deferred: true, reason: 'Waiting for outcome review'},
+    {requirement_id: 'stale', status: 'stale'},
   ];
   const snapshot = {...state(), acceptance_run_id: 'run', acceptance_current_check: 'Criterion checking',
-    acceptance: {state: 'verifying', reason: 'Verifying current work', plan: {criteria}, results}};
+    acceptance: {state: 'verifying', reason: 'Verifying current work', contract: {requirements: criteria}, results}};
   panels.update(snapshot);
   const panel = document.querySelector('[data-panel="acceptance"]');
   assert.match(panel.textContent, /1 of 7 checks passed/);
   const bar = panel.querySelector('progress');
   assert.equal(bar.max, 7); assert.equal(bar.value, 1);
   const items = [...panel.querySelectorAll('.acceptance-item')];
-  assert.deepEqual(items.map(item => item.dataset.status), ['passed', 'pending', 'blocked', 'failed', 'pending', 'pending', 'pending']);
+  assert.deepEqual(items.map(item => item.dataset.status), ['satisfied', 'pending', 'undetermined', 'violated', 'pending', 'pending', 'pending']);
   assert.deepEqual(items.map(item => item.open), [false, false, false, false, false, false, false]);
   assert.deepEqual(items.slice(0, 4).map(item => item.querySelector('.acceptance-status-icon').textContent), ['✓', '○', '⊘', '×']);
   assert.equal(panel.querySelector('.acceptance-item-status'), null);
@@ -1059,9 +1059,9 @@ test('acceptance checklist distinguishes outcomes, deferred review and active ch
 
 function verificationEvents({attempts = 1, failed = false, goal = "goal"} = {}) {
   const criteria = ["data", "mechanics", "comparison", "goal"].map(id => ({id, description: `Check ${id}`, verifier: "semantic"}));
-  const results = criteria.map(c => ({criterion_id: c.id, status: failed && c.id === "goal" ? "failed" : "passed",
+  const results = criteria.map(c => ({requirement_id: c.id, status: failed && c.id === "goal" ? "violated" : "satisfied",
     reason: `Reason for ${c.id}`, evidence_ids: [`source:${c.id}`], artifact: {sha256: "proof"}}));
-  const acceptance = {state: "verifying", attempts, revision: 1, goal_digest: goal, plan: {criteria}, results: []};
+  const acceptance = {state: "verifying", attempts, revision: 1, goal_digest: goal, contract: {requirements: criteria}, results: []};
   const events = [event(1, "acceptance.verifying", {acceptance})];
   results.forEach((result, i) => events.push(event(i + 2, "verification.completed", {
     acceptance: {...acceptance, results: results.slice(0, i + 1)}, result,
@@ -1121,8 +1121,8 @@ test("failed acceptance expands by default and retries, changed goals and runs s
   const row = root.querySelector(".event-row");
   assert.equal(row.open, true);
   assert.match(row.querySelector("summary").textContent, /needs attention.*3\/4/);
-  assert.equal(row.querySelector('[data-key="criterion:goal"]').open, true);
-  assert.equal(row.querySelector('[data-key="criterion:data"]').open, false);
+  assert.equal(row.querySelector('[data-key="requirement:goal"]').open, true);
+  assert.equal(row.querySelector('[data-key="requirement:data"]').open, false);
   for (const e of verificationEvents({attempts: 2})) feed.append({...e, seq: e.seq + 10});
   assert.equal(root.querySelectorAll(".event-row").length, 2);
   for (const e of verificationEvents({goal: "changed"})) feed.append({...e, seq: e.seq + 20});
@@ -1156,13 +1156,13 @@ test('acceptance distinguishes unevaluated criteria from passed or pending revie
   try {
     const panels = new PanelsView(document.getElementById('panels'), builtinPanels(), {});
     panels.update({...state(), acceptance_run_id:'run', acceptance:{state:'needs_repair', reason:'Source acquisition failed',
-      plan:{criteria:[{id:'read',description:'Source was read',verifier:'tool_call'},{id:'goal',description:'Report is correct',verifier:'semantic'}]},
-      results:[{criterion_id:'read',status:'failed',reason:'No successful read'},{criterion_id:'goal',status:'not_run',deferred:true,reason:'Skipped after failed prerequisite'}]}});
+      contract:{requirements:[{id:'read',description:'Source was read',verifier:'tool_call'},{id:'goal',description:'Report is correct',verifier:'semantic'}]},
+      results:[{requirement_id:'read',status:'violated',reason:'No successful read'},{requirement_id:'goal',status:'not_evaluated',deferred:true,reason:'Skipped after failed prerequisite'}]}});
     const panel=document.querySelector('[data-panel="acceptance"]');
     assert.match(panel.textContent,/0 of 2 checks passed/);
     assert.match(panel.textContent,/1 not evaluated/);
     const row=panel.querySelector('[data-criterion-id="goal"]');
-    assert.equal(row.dataset.status,'not_run');
+    assert.equal(row.dataset.status,'not_evaluated');
     assert.match(row.querySelector('summary').getAttribute('aria-label'),/^Not evaluated:/);
     assert.doesNotMatch(row.textContent,/recorded check/);
   } finally {dom.window.close();}
@@ -1171,9 +1171,9 @@ test('acceptance distinguishes unevaluated criteria from passed or pending revie
 test("batched verification exposes page progress without flooding the feed or implying a pass", () => {
   const dom = setup(), root = document.getElementById("feed"), feed = new FeedView(root);
   const value = {state: "verifying", attempts: 0, verification_sequence: 3, revision: 1, goal_digest: "g",
-    plan: {criteria: [{id: "analysis", description: "Seven-dimension analysis"}, {id: "goal", description: "Whole goal"}]}, results: []};
-  const start = event(1, "verification.batch.started", {acceptance: value, criterion_ids: ["analysis"], stage: "verify_page", page: {index: 2, total: 6}});
-  const complete = event(40, "verification.batch.completed", {acceptance: value, criterion_ids: ["analysis"], stage: "verify_page", page: {index: 2, total: 6}});
+    contract: {requirements: [{id: "analysis", description: "Seven-dimension analysis"}, {id: "goal", description: "Whole goal"}]}, results: []};
+  const start = event(1, "verification.batch.started", {acceptance: value, requirement_ids: ["analysis"], stage: "observe_evidence", page: {index: 2, total: 6}});
+  const complete = event(40, "verification.batch.completed", {acceptance: value, requirement_ids: ["analysis"], stage: "observe_evidence", page: {index: 2, total: 6}});
   const internal = Array.from({length: 30}, (_, i) => event(i + 2, "artifact.created", {artifact: {kind: "verification_work_output", sha256: `internal-${i}`}}));
   feed.append(start);
   assert.match(root.textContent, /Inspecting evidence page 2\/6.*Seven-dimension analysis/);
@@ -1183,7 +1183,7 @@ test("batched verification exposes page progress without flooding the feed or im
   assert.match(root.textContent, /Evidence page 2\/6 saved; verdict pending/);
   assert.doesNotMatch(root.textContent, /Artifact saved|verification batch started/i);
   const end = event(41, "acceptance.gate.passed", {acceptance: {...value, state: "passed", attempts: 1,
-    results: [{criterion_id: "analysis", status: "passed"}, {criterion_id: "goal", status: "passed"}]}});
+    results: [{requirement_id: "analysis", status: "satisfied"}, {requirement_id: "goal", status: "satisfied"}]}});
   feed.append(end);
   assert.equal(root.querySelectorAll('.event-row').length, 1); // attempts increments at completion, sequence stays stable
   assert.match(root.textContent, /Acceptance passed.*2\/2 checks passed/);
@@ -1196,7 +1196,7 @@ test("batched verification exposes page progress without flooding the feed or im
 test("verification evidence updates one lazy entry across traces and keeps the newest receipt on replay", () => {
   const dom = setup(), root = document.getElementById("feed"), feed = new FeedView(root);
   const rows = Array.from({length: 12}, (_, i) => ({...event(i + 1, "artifact.created", {
-    artifact: {kind: "verification_evidence", sha256: `proof-${i}`}}), trace_id: `trace-${i}`}));
+    artifact: {kind: "business_assessment", sha256: `proof-${i}`}}), trace_id: `trace-${i}`}));
   for (const row of rows) feed.append(row);
   assert.equal(root.querySelectorAll('.event-row').length, 1);
   let record = [...feed.groups.values()][0].records.values().next().value;

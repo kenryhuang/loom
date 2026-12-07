@@ -1,10 +1,11 @@
 """Durable objective-to-stage orchestration over existing Goals and workers."""
 
 import json
+from copy import deepcopy
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from loom.autonomy.acceptance import inherit, initialize, objective_view, recorded_verdict, ref_key
+from loom.autonomy.acceptance import inherit, objective_view, recorded_verdict, ref_key
 from loom.autonomy.acceptance import key as criterion_key
 from loom.autonomy.blockers import RECONCILED, Code, from_exception, holds, make
 from loom.autonomy.contracts import goal_contract, stage_enabled
@@ -265,6 +266,7 @@ class StageCoordinator:
             stage_discovery=True,
             read_only=True,
         )
+        goal.update(suggestions=list(criteria), acceptance=[], acceptance_criteria=[], contract_revision=1)
         self.store.put(db, "agent_goals", goal)
         self.save(db, state, discovery_id=gid, discovery_gap=gap, state="discovering", reason=reason, no_progress=state["no_progress"] + (1 if task else 0))
         self.wake(db, agent)
@@ -616,11 +618,12 @@ class StageCoordinator:
             validate_overlap(stage, delivery_index(existing, original))
             sid = "stage_" + digest(run_id)[:32]
             stage["id"] = sid
-            initialize(stage)
+            stage.update(suggestions=list(stage['acceptance']), acceptance_criteria=[], contract_revision=1)
             covered = {ref_key(r) for r in stage.get("covers", [])}
             inherit(stage, [c for c in objective["acceptance_criteria"] if criterion_key(c) in covered])
             if requested:
                 inherit(stage, requested["acceptance_criteria"])
+                stage['user_requirements'] = deepcopy(requested['acceptance_criteria'])
             roadmap = dict(
                 id="roadmap_" + digest(run_id)[:32],
                 agent_id=aid,
@@ -637,8 +640,8 @@ class StageCoordinator:
                 created_at=store.now(),
             )
             goal_ids, mapping = [], {}
-            for index, item in enumerate(stage.pop("goals")):
-                # Integration Goal inherits every stage criterion, not a model's weaker subset.
+            for item in stage.pop("goals"):
+                # Planner wording stays advice; only explicitly mapped user requirements are obligations.
                 criteria = item["acceptance"]
                 gid = item.get("reuse_goal_id") or "goal_stage_" + digest([sid, item["key"]])[:32]
                 if item.get("reuse_goal_id"):
@@ -648,8 +651,7 @@ class StageCoordinator:
                         or goal["long_term_objective_id"] != objective["id"]
                         or goal["state"] != "completed"
                         or goal["contract_revision"] != item.get("reuse_contract_revision")
-                        or index == len(decision["stage"]["goals"]) - 1
-                        and not {criterion_key(c) for c in stage["acceptance_criteria"]} <= {criterion_key(c) for c in goal["acceptance_criteria"]}
+                        or not set(item.get("requirement_refs", [])) <= {c["id"] for c in goal["acceptance_criteria"]}
                     ):
                         raise ServiceError("Only compatible completed unassigned Goals can be reused")
                 else:
@@ -674,9 +676,8 @@ class StageCoordinator:
                         stage_id=sid,
                         roadmap_id=roadmap["id"],
                     )
-                    initialize(goal)
-                    if index == len(decision["stage"]["goals"]) - 1:
-                        inherit(goal, stage["acceptance_criteria"])
+                    goal.update(suggestions=list(goal['acceptance']), acceptance_criteria=[], contract_revision=1)
+                    inherit(goal, [c for c in stage['acceptance_criteria'] if c['id'] in item.get('requirement_refs', [])])
                     store.put(db, "agent_goals", goal)
                 mapping[item["key"]] = gid
                 goal_ids.append(gid)

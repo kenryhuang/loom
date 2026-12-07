@@ -19,7 +19,33 @@ from loom.tasks.assembly import TaskAssembly
 from loom.tasks.config import load_task_config
 from loom.tasks.request import TaskRequest, TaskRunOptions
 from loom.tasks.runner import run_generic_task
-from tests.tasks.test_acceptance import Judge, Sink
+from tests.tasks.test_acceptance import Judge as BaseJudge
+from tests.tasks.test_acceptance import Sink
+
+
+class Judge(BaseJudge):
+    """Fixture business oracle tied to the requested visible scene, separately from capture transport."""
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.transform = self.assess_scene
+
+    @staticmethod
+    def assess_scene(prompt, payload, value):
+        if not prompt.startswith('Assess only'):
+            return value
+        visual = [e['observation'] for e in payload['evidence'] if e.get('method', {}).get('verifier') == 'visual']
+        if not visual or all(o['result']['status'] == 'passed' for o in visual):
+            return value
+        observation = next(o for o in visual if o['result']['status'] != 'passed')
+        failed = observation['result']['status'] == 'failed'
+        value['verified_sources'] = []
+        for row in value['results']:
+            row['status'] = 'violated' if failed else 'undetermined'
+            row['reason'] = observation['result']['reason']
+        value['issues'] = [dict(kind='business_violation' if failed else 'evidence_unavailable',
+            requirement_ids=[r['requirement_id'] for r in value['results']], reason=observation['result']['reason'],
+            required_fact='Visible requested scene', suggested_action='Repair scene' if failed else 'Obtain visible evidence', targets=[])]
+        return value
 
 
 def png(width=128, height=128, noise=False, color=(255, 0, 0)):
@@ -151,27 +177,6 @@ def test_native_browser_contract_enforces_one_target_and_observe_needs_only_page
     Draft202012Validator(OBSERVATION_SCHEMA).validate({'page_id': 'already-open'})
 
 
-def test_native_visual_plan_nulls_normalize_before_schema_validation(tmp_path):
-    from jsonschema import Draft202012Validator
-
-    from loom.tasks.acceptance_protocols import plan_protocol
-
-    assembly = TaskAssembly(TaskRequest('Check appearance', workspace=tmp_path, task_spec=spec(tmp_path)), plan_mode='off')
-    proposal = {'criteria': [{'id': 'appearance', 'description': 'No extra bodies', 'verifier': 'visual', 'scope': [], 'required': True,
-                             'check': {'scenario': scene(url=None, adapter_path=None, viewport=None, assertions=None,
-                                                        preview={'argv': [sys.executable, '-m', 'http.server', '{port}'], 'cwd': None, 'route': None},
-                                                        captures=[{'id': 'overview', 'selector': None, 'after_ms': None}])}}],
-                'unresolved_requirements': []}
-    protocol = plan_protocol(assembly)
-    normalized, changes = protocol.normalize(proposal)
-    Draft202012Validator(protocol.schema).validate(normalized)
-    plan = assembly.acceptance.validate_plan(normalized)
-    assert plan['criteria'][0]['check']['scenario']['preview']['argv'][-1] == '{port}'
-    assert 'url' not in plan['criteria'][0]['check']['scenario']
-    assert any(r == {'path': '/criteria/0/check/scenario/adapter_path', 'rule': 'native_optional_null'} for r in changes)
-    normalized['criteria'][0]['check']['scenario']['preview']['argv'] = None
-    with pytest.raises(ValueError):
-        assembly.acceptance.validate_plan(normalized)
 
 
 @pytest.mark.asyncio
@@ -311,20 +316,21 @@ async def test_readiness_timeout_is_bounded_and_reported(tmp_path):
         await worker.close()
 
 
-@pytest.mark.parametrize("expected,status,calls", [(8, "passed", 1), (9, "blocked", 0)])
+@pytest.mark.parametrize("expected,status,calls", [(8, "passed", 1), (9, "needs_repair", 0)])
 def test_visual_gate_uses_real_browser_images_and_cannot_override_hard_failures(tmp_path, expected, status, calls):
     pytest.importorskip("playwright")
     (tmp_path / "index.html").write_text('<div id="ready">Eight planets</div>' + '<div class="planet">planet</div>' * 8)
-    criterion = {"id": "appearance", "description": "Eight planets rendered cleanly", "verifier": "visual", "scope": ["index.html"],
+    criterion = {"id": "appearance", "description": f"{expected} planets rendered cleanly", "verifier": "visual", "scope": ["index.html"],
                  "check": {"scenario": scene(assertions=[{"id": "count", "kind": "count", "selector": ".planet", "expected": expected}])}}
     provider, seen = vision_provider()
     sink = Sink()
-    result = asyncio.run(run_generic_task(TaskRequest("Fix excess planets", workspace=tmp_path, task_spec={**spec(tmp_path), "acceptance": {"max_repairs": 0}}),
+    result = asyncio.run(run_generic_task(TaskRequest(f"Render exactly {expected} planets", workspace=tmp_path,
+        task_spec={**spec(tmp_path), "acceptance": {"max_repairs": 0}}),
         provider=Judge([criterion]), visual_provider=provider, options=TaskRunOptions(plan_mode="off", max_steps=1), trace_sink=sink)).unwrap()
     acceptance = thaw_json(result.run_result.context.state.scratch["acceptance"])
     assert acceptance["state"] == status, acceptance["reason"]
     assert len(seen) == calls
-    assert acceptance["results"][0]["visual_evidence"]["kind"] == "visual_evidence"
+    assert acceptance["results"][0]["artifact"]["kind"] == "business_assessment"
     assert any(e["type"] == "visual.capture.completed" for e in sink.events)
     assert not any("data:image" in json.dumps(plain(e)) for e in sink.events)
     assert (acceptance["state"] == "passed") == any(e["type"] == "acceptance.gate.passed" for e in sink.events)
@@ -348,7 +354,7 @@ def test_visual_failure_with_deferred_command_judgment_enters_repair_and_recaptu
             self.solver_calls = 0
 
         async def chat(self, messages, tools=None, cancellation=None, **kwargs):
-            if messages[0].content.startswith(('You design', 'You independently')):
+            if messages[0].content.startswith(('Define the minimum', 'Independently review', 'Assess only', 'Inspect this bounded')):
                 return await super().chat(messages, tools, cancellation, **kwargs)
             self.solver_calls += 1
             if self.solver_calls == 2:
@@ -364,116 +370,15 @@ def test_visual_failure_with_deferred_command_judgment_enters_repair_and_recaptu
     assert acceptance['state'] == 'passed', acceptance['reason']
     assert len(seen) == 2
     assert seen[0]['messages'][1]['content'][1] != seen[1]['messages'][1]['content'][1]
-    checks = [e['result']['status'] for e in sink.events if e['type'] == 'verification.completed' and e['result']['criterion_id'] == 'appearance']
-    assert checks == ['failed', 'passed']
+    checks = [e['result']['status'] for e in sink.events if e['type'] == 'verification.completed' and e['result']['requirement_id'] == 'req-0']
+    assert checks == ['violated', 'satisfied']
     assert 'Correct appearance' in (tmp_path / 'index.html').read_text()
 
 
-def test_visual_blocker_is_repaired_by_revising_the_scenario_with_interaction_steps(tmp_path):
-    from loom.llm import LlmToolCall
-
-    pytest.importorskip('playwright')
-    (tmp_path / 'index.html').write_text('''<div id="ready">Solar mode</div><button id="to-galaxy">Galaxy</button>
-      <div id="galaxy" hidden>Galaxy mode</div><script>
-      document.querySelector('#to-galaxy').addEventListener('click', () => {
-        document.querySelector('#galaxy').hidden = false;
-      });</script>''')
-    criterion = {'id': 'appearance', 'description': 'Galaxy mode is rendered', 'verifier': 'visual', 'scope': [],
-                 'check': {'scenario': scene()}}
-
-    class Reviser(Judge):
-        def __init__(self):
-            super().__init__([criterion])
-            self.solver_calls = 0
-
-        async def chat(self, messages, tools=None, cancellation=None, **kwargs):
-            if messages[0].content.startswith(('You design', 'You independently')):
-                return await super().chat(messages, tools, cancellation, **kwargs)
-            self.solver_calls += 1
-            if self.solver_calls == 2:
-                revised = [dict(criterion, check={'scenario': scene(steps=[{'action': 'click', 'selector': '#to-galaxy'},
-                                                                           {'action': 'wait_visible', 'selector': '#galaxy'}])})]
-                args = json.dumps({'base_revision': 1, 'reason': 'Galaxy mode only renders after clicking the mode button',
-                                   'criteria': revised})
-                return ok(LlmResponse(tool_calls=(LlmToolCall('revise', 'revise_acceptance_plan', args),)))
-            return ok(LlmResponse(tool_calls=(LlmToolCall(f'finish-{self.solver_calls}', 'finish', '{"report":"done"}'),)))
-
-    provider, seen = vision_provider(status=lambda n: 'passed' if n > 2 else 'blocked', recapture=lambda n: n == 1)
-    sink = Sink()
-    result = asyncio.run(run_generic_task(TaskRequest('Render galaxy mode', workspace=tmp_path, task_spec=spec(tmp_path)),
-        provider=Reviser(), visual_provider=provider, options=TaskRunOptions(plan_mode='off', max_steps=6), trace_sink=sink)).unwrap()
-    acceptance = thaw_json(result.run_result.context.state.scratch['acceptance'])
-    assert acceptance['state'] == 'passed', acceptance['reason']
-    assert result.run_result.metrics.outcome == 'pass'
-    assert acceptance['revision'] == 2
-    assert len(seen) == 3
 
 
-@pytest.mark.parametrize('visual_status,state', [('failed', 'needs_repair'), ('blocked', 'blocked')])
-@pytest.mark.asyncio
-async def test_deferred_checks_do_not_hide_the_actual_visual_failure_or_blocker(tmp_path, visual_status, state):
-    from types import SimpleNamespace
-
-    from loom.tasks.runner import make_task_context
-
-    criteria = [
-        {'id': 'build', 'description': 'Build succeeds', 'verifier': 'command', 'scope': [],
-         'check': {'tool_id': 'process_execute', 'input': {'argv': ['build']}}},
-        {'id': 'appearance', 'description': 'Page is correct', 'verifier': 'visual', 'scope': [], 'check': {'scenario': scene()}},
-    ]
-    assembly = TaskAssembly(TaskRequest('Fix appearance', workspace=tmp_path, task_spec=spec(tmp_path)), plan_mode='off')
-    assembly.configure_acceptance(Judge(criteria))
-    context = make_task_context(assembly.request, assembly=assembly, plan_mode='off').unwrap()
-    runtime = SimpleNamespace(run_id='run', loop_id='loop', trace_id='trace', trace_sink=Sink(), cancellation=None)
-
-    async def check(criterion, runtime):
-        return ({'status': 'passed', 'reason': 'Command executed'} if criterion['id'] == 'build'
-                else {'status': visual_status, 'reason': 'Actual visual result'}), {}
-
-    assembly.acceptance.check = check
-    try:
-        assert not await assembly.acceptance.verify(context, runtime, 'candidate')
-        assert assembly.acceptance.data['state'] == state
-        assert assembly.acceptance.data['results'][0]['deferred'] is True
-        if state == 'blocked':
-            assert 'appearance: Actual visual result' in assembly.acceptance.data['reason']
-            assert 'Outcome judgment skipped' not in assembly.acceptance.data['reason']
-    finally:
-        await assembly.close()
 
 
-@pytest.mark.asyncio
-async def test_blocked_reason_lists_the_visual_blocker_and_the_unresolved_requirement(tmp_path):
-    from types import SimpleNamespace
-
-    from loom.tasks.runner import make_task_context
-
-    criterion = {'id': 'appearance', 'description': 'Galaxy mode is rendered', 'verifier': 'visual', 'scope': [],
-                 'check': {'scenario': scene()}}
-
-    class Unresolved(Judge):
-        async def chat(self, messages, tools=None, cancellation=None, **kwargs):
-            if messages[0].content.startswith('You design Loom task acceptance'):
-                return ok(LlmResponse(json.dumps({'criteria': [criterion],
-                                                  'unresolved_requirements': ['Baseline warning threshold is not recorded']})))
-            return await super().chat(messages, tools, cancellation, **kwargs)
-
-    assembly = TaskAssembly(TaskRequest('Fix appearance', workspace=tmp_path, task_spec=spec(tmp_path)), plan_mode='off')
-    assembly.configure_acceptance(Unresolved())
-    context = make_task_context(assembly.request, assembly=assembly, plan_mode='off').unwrap()
-    runtime = SimpleNamespace(run_id='run', loop_id='loop', trace_id='trace', trace_sink=Sink(), cancellation=None)
-
-    async def check(criterion, runtime):
-        return {'status': 'blocked', 'reason': 'Galaxy mode is not visible in any captured frame'}, {}
-
-    assembly.acceptance.check = check
-    try:
-        assert not await assembly.acceptance.verify(context, runtime, 'candidate')
-        reason = assembly.acceptance.data['reason']
-        assert 'appearance: Galaxy mode is not visible in any captured frame' in reason
-        assert 'Baseline warning threshold is not recorded' in reason
-    finally:
-        await assembly.close()
 
 
 def test_visual_judgment_rejects_uncertainty_and_invalid_regions():
@@ -514,155 +419,10 @@ async def test_optional_bad_overlay_does_not_retry_or_change_the_visual_verdict(
     assert changes[0]['original'] == [476, 452, 49, 50]
 
 
-@pytest.mark.parametrize("classification", ["evidence_method", "external_approval", "uncertain"])
-def test_legacy_visual_migration_requires_independent_coverage_and_preserves_approvals(tmp_path, classification):
-    from types import SimpleNamespace
-
-    from loom.tasks.acceptance import AcceptanceBlocked
-    from loom.tasks.runner import make_task_context
-    from loom.tasks.workspace_probe import probe
-
-    objective = "Repair the visible solar diagram"
-    limitation = "Visual confirmation cannot be observed in this environment"
-    criterion = {"id": "appearance", "description": "Rendered solar diagram has no extra bodies", "verifier": "visual", "scope": [],
-                 "check": {"scenario": scene()}}
-
-    class MigrationJudge(Judge):
-        async def chat(self, messages, tools=None, cancellation=None, **kwargs):
-            self.calls.append(messages)
-            if messages[0].content.startswith("You design"):
-                value = {"criteria": [criterion], "unresolved_requirements": []}
-            else:
-                value = {"mappings": [{"requirement": limitation, "classification": classification, "criterion_id": "appearance",
-                                       "source_quote": objective, "reason": "New browser evidence covers the unchanged original outcome"}]}
-            return ok(LlmResponse(json.dumps(value)))
-
-    assembly = TaskAssembly(TaskRequest(objective, workspace=tmp_path, task_spec=spec(tmp_path)), plan_mode="off")
-    judge = MigrationJudge()
-    assembly.configure_acceptance(judge, visual_provider=vision_provider()[0])
-    controller = assembly.acceptance
-    context = make_task_context(assembly.request, assembly=assembly).unwrap()
-    controller.goal(context)
-    controller.data.update(plan={**controller.validate_plan({"criteria": [], "unresolved_requirements": [limitation]}), "revision": 1},
-                           revision=1, profile=probe(tmp_path))
-    runtime = SimpleNamespace(run_id="run", loop_id="loop", trace_id="trace", trace_sink=Sink(), cancellation=None)
-
-    async def check():
-        try:
-            if classification == "evidence_method":
-                await controller.prepare(context, runtime)
-                assert controller.data["revision"] == 2
-                assert controller.data["plan"]["unresolved_requirements"] == []
-                assert controller.data["history"][0]["unresolved_requirements"] == [limitation]
-                assert controller.data["plan"]["resolved_requirements"]["kind"] == "acceptance_migration"
-                assert controller.data["state"] != "passed"
-            else:
-                with pytest.raises(AcceptanceBlocked, match="External or uncertain"):
-                    await controller.prepare(context, runtime)
-                assert len(judge.calls) == 2  # Plan + independent denial, no retry pressuring approval.
-                assert controller.data["revision"] == 1
-                assert controller.data["plan"]["unresolved_requirements"] == [limitation]
-            calls = len(judge.calls)
-            await controller.prepare(context, runtime)
-            assert len(judge.calls) == calls  # No repeat without new capabilities/evidence.
-        finally:
-            await assembly.close()
-
-    asyncio.run(check())
 
 
-def test_legacy_visual_migration_preserves_existing_criteria_when_model_restructures(tmp_path):
-    """The migration model may drop or reword existing criteria despite instructions; the host
-    must preserve them verbatim and take only genuinely new criteria from the proposal."""
-    from types import SimpleNamespace
-
-    from loom.tasks.runner import make_task_context
-    from loom.tasks.workspace_probe import probe
-
-    objective = "Verify the visible diagram and keep the test suite green"
-    limitation = "Visual confirmation cannot be observed in this environment"
-    kept = {"id": "tests-pass", "description": "npm test exits 0", "verifier": "semantic", "scope": [], "check": {}}
-    visual_new = {"id": "appearance", "description": "Rendered diagram has no extra bodies", "verifier": "visual", "scope": [],
-                  "check": {"scenario": scene()}}
-
-    class RestructuringJudge(Judge):
-        async def chat(self, messages, tools=None, cancellation=None, **kwargs):
-            self.calls.append(messages)
-            if messages[0].content.startswith("You design"):
-                value = {"criteria": [visual_new], "unresolved_requirements": []}
-            else:
-                value = {"mappings": [{"requirement": limitation, "classification": "evidence_method", "criterion_id": "appearance",
-                                       "source_quote": objective, "reason": "New browser evidence covers the unchanged original outcome"}]}
-            return ok(LlmResponse(json.dumps(value)))
-
-    assembly = TaskAssembly(TaskRequest(objective, workspace=tmp_path, task_spec=spec(tmp_path)), plan_mode="off")
-    judge = RestructuringJudge()
-    assembly.configure_acceptance(judge, visual_provider=vision_provider()[0])
-    controller = assembly.acceptance
-    context = make_task_context(assembly.request, assembly=assembly).unwrap()
-    controller.goal(context)
-    controller.data.update(plan={**controller.validate_plan({"criteria": [kept], "unresolved_requirements": [limitation]}), "revision": 1},
-                           revision=1, profile=probe(tmp_path))
-    runtime = SimpleNamespace(run_id="run", loop_id="loop", trace_id="trace", trace_sink=Sink(), cancellation=None)
-
-    async def check():
-        try:
-            await controller.prepare(context, runtime)
-            plan = controller.data["plan"]
-            by_id = {c["id"]: c for c in plan["criteria"]}
-            assert set(by_id) == {"tests-pass", "appearance", "goal"}
-            assert by_id["tests-pass"]["description"] == "npm test exits 0"
-            assert by_id["appearance"]["verifier"] == "visual"
-            assert plan["unresolved_requirements"] == []
-            assert controller.data["revision"] == 2
-        finally:
-            await assembly.close()
-
-    asyncio.run(check())
 
 
-def test_legacy_visual_migration_skips_when_revision_is_structurally_rejected(tmp_path):
-    """Migration is an optional upgrade: if the merged proposal still violates the plan contract
-    (e.g. exceeds max_checks), prepare keeps the existing plan instead of faulting the run."""
-    from types import SimpleNamespace
-
-    from loom.tasks.runner import make_task_context
-    from loom.tasks.workspace_probe import probe
-
-    objective = "Verify the visible diagram"
-    limitation = "Visual confirmation cannot be observed in this environment"
-    kept = {"id": "tests-pass", "description": "npm test exits 0", "verifier": "semantic", "scope": [], "check": {}}
-    extra = [{"id": f"appearance-{tag}", "description": f"Scene {tag} is correct", "verifier": "visual", "scope": [],
-              "check": {"scenario": scene(id=f"scene-{tag}")}} for tag in ("a", "b")]
-
-    class OverflowJudge(Judge):
-        async def chat(self, messages, tools=None, cancellation=None, **kwargs):
-            self.calls.append(messages)
-            assert messages[0].content.startswith("You design")  # Review must not run for a rejected merge.
-            return ok(LlmResponse(json.dumps({"criteria": extra, "unresolved_requirements": [limitation]})))
-
-    assembly = TaskAssembly(TaskRequest(objective, workspace=tmp_path, task_spec=spec(tmp_path)), plan_mode="off")
-    judge = OverflowJudge()
-    assembly.configure_acceptance(judge, visual_provider=vision_provider()[0])
-    controller = assembly.acceptance
-    context = make_task_context(assembly.request, assembly=assembly).unwrap()
-    controller.goal(context)
-    controller.data.update(plan={**controller.validate_plan({"criteria": [kept], "unresolved_requirements": [limitation]}), "revision": 1},
-                           revision=1, profile=probe(tmp_path))
-    controller._configured_limits["max_checks"] = 2  # kept + 2 visual additions would overflow the bound.
-    runtime = SimpleNamespace(run_id="run", loop_id="loop", trace_id="trace", trace_sink=Sink(), cancellation=None)
-
-    async def check():
-        try:
-            await controller.prepare(context, runtime)
-            assert controller.data["revision"] == 1
-            assert [c["id"] for c in controller.data["plan"]["criteria"]] == ["tests-pass", "goal"]
-            assert controller.data["plan"]["unresolved_requirements"] == [limitation]
-            assert len(judge.calls) == 1
-        finally:
-            await assembly.close()
-
-    asyncio.run(check())
 
 
 def test_unclear_visual_evidence_gets_only_one_recapture(tmp_path):
@@ -676,7 +436,7 @@ def test_unclear_visual_evidence_gets_only_one_recapture(tmp_path):
         task_spec={**spec(tmp_path), "acceptance": {"max_repairs": 0}}),
         provider=Judge([criterion]), visual_provider=provider, options=TaskRunOptions(plan_mode="off", max_steps=2), trace_sink=sink)).unwrap()
     acceptance = thaw_json(result.run_result.context.state.scratch["acceptance"])
-    assert acceptance["state"] == "blocked"
+    assert acceptance["state"] == "awaiting_evidence"
     assert "insufficient_visual_evidence" in acceptance["reason"]
     assert len(seen) == 2
     assert sum(e["type"] == "visual.capture.completed" for e in sink.events) == 2
@@ -745,6 +505,7 @@ async def test_host_visual_acceptance_runs_after_all_plan_items_complete(tmp_pat
         return await handlers[name](value, {'metadata': metadata or {}})
 
     runtime.call_tool = call_tool
+    await assembly.acceptance.prepare(context, runtime)
     try:
         # Model-supplied metadata cannot bypass the plan guard.
         rejected = await call_tool('browser_capture', scene(), {'usage_role': 'verification'})
@@ -752,7 +513,7 @@ async def test_host_visual_acceptance_runs_after_all_plan_items_complete(tmp_pat
         assert await assembly.acceptance.verify(context, runtime, 'Scene delivered'), assembly.acceptance.data['reason']
         assert len(seen) == 1
         assert any(e['type'] == 'visual.capture.completed' for e in runtime.trace_sink.events)
-        assert all(r['status'] == 'passed' for r in assembly.acceptance.data['results'])
+        assert all(r['status'] == 'satisfied' for r in assembly.acceptance.data['results'])
     finally:
         await assembly.close()
 

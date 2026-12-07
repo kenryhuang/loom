@@ -8,7 +8,7 @@ from loom.llm.api import LlmResponse, TokenUsage
 from loom.service.contracts import ServiceError
 from tests.autonomy.helpers import goals
 
-PROPOSAL = {"work_packages": [{"objective": "Inspect the implementation", "acceptance": ["Cite source files"], "reason": "Explicit goal"}]}
+PROPOSAL = {"work_packages": [{"objective": "Report implementation findings and unresolved questions", "reason": "Explicit goal"}]}
 
 
 class ReplyProvider:
@@ -49,8 +49,9 @@ def test_planner_accepts_complete_json_and_fences_preserving_goal(agent_service,
     facade, agent, goal, provider = configure(agent_service, monkeypatch, [reply(content)])
     items = facade.supervisor.planner.propose(agent, goal, {})
     assert len(items) == 1
-    assert goal["objective"] in items[-1]["objective"]
-    assert set(goal["acceptance"]) <= set(items[-1]["acceptance"])
+    assert items[-1]["objective"] == PROPOSAL["work_packages"][0]["objective"]
+    assert items[-1]["acceptance"] == []
+    assert items[-1]["requirement_refs"] == []
     assert len(provider.payloads) == 1
     budget = facade.snapshot(agent["id"])["budget"]
     assert budget[0]["calls"] == 1 and budget[0]["tokens"] == 30

@@ -5,10 +5,10 @@ import pytest
 
 from loom.core import ok, thaw_json
 from loom.llm.api import LlmResponse, LlmToolCall
-from loom.tasks.assembly import TaskAssembly
 from loom.tasks.request import TaskRequest, TaskRunOptions
 from loom.tasks.runner import make_task_context, run_generic_task
 from tests.acceptance_fakes import FixtureVerifier
+from tests.acceptance_fakes import prepared_assembly as TaskAssembly
 
 
 def report_request(workspace=None, *, access="read-write"):
@@ -44,7 +44,6 @@ async def test_report_writes_utf8_document_and_keeps_full_artifact(tmp_path):
         binding = assembly.bindings["create_report"]
         assert binding.effect_kind == "side_effecting" and binding.resource_refs == ("reports",)
         assert "path" in binding.ref.input_schema["required"]
-        assert not assembly.output_error()
         updated = "# Updated analysis\n"
         assert (await assembly.handlers()["create_report"]({"content": updated, "path": output["path"]})).ok
         assert (tmp_path / output["path"]).read_text() == updated
@@ -64,7 +63,7 @@ async def test_reports_without_writable_workspace_keep_artifact_only(tmp_path, m
         assert "path" not in output
         assert assembly.bindings["create_report"].effect_kind == "read_only"
         assert not assembly.bindings["create_report"].resource_refs
-        assert not assembly.workspace_report_required and not assembly.output_error()
+        assert not assembly.workspace_report_required
         failed = await assembly.handlers()["create_report"]({"content": "# Analysis", "path": "analysis.md"})
         assert not failed.ok and "writable workspace" in failed.error.message
         assert not (tmp_path / "analysis.md").exists()
@@ -100,8 +99,8 @@ async def test_write_failure_does_not_publish_report_or_satisfy_completion(tmp_p
     try:
         failed = await assembly.handlers()["create_report"]({"content": "analysis", "path": "reports/analysis.md"})
         assert not failed.ok and failed.error.code == "TOOL_FAILED"
-        assert assembly._local_artifacts is None
-        assert assembly.output_error()
+        assert not any(a.get("kind") == "report" for a in (assembly.snapshot().get("artifacts") or []))
+        assert not assembly._workspace_reports
         empty = await assembly.handlers()["create_report"]({"content": " ", "path": "empty.md"})
         assert not empty.ok and empty.error.code == "VALIDATION_FAILED"
         assert not (tmp_path / "empty.md").exists()
@@ -115,20 +114,16 @@ async def test_saved_report_contract_survives_restore_and_checks_document(tmp_pa
     assembly = TaskAssembly(request)
     restored = TaskAssembly(request)
     try:
-        # A cited reply alone is insufficient when the task promises a workspace report.
-        assembly._evidence = ["source:book"]
-        rejected = thaw_json((await assembly.handlers()["finish"]({"report": "answer"})).unwrap().value)
-        assert rejected["accepted"] is False and "create_report" in rejected["reason"]
         assert (await assembly.handlers()["create_report"]({"content": "analysis", "path": "analysis.md"})).ok
         restored.restore(assembly.snapshot())
-        assert not restored.output_error()
+        before = restored.acceptance.fingerprint('answer')
+        assert before['files']['analysis.md']
         document = tmp_path / "analysis.md"
         document.write_text("changed")
-        assert "changed" in restored.output_error()
+        assert restored.acceptance.fingerprint('answer') != before
         document.unlink()
-        assert "unavailable" in restored.output_error()
+        assert restored.acceptance.fingerprint('answer')['files']['analysis.md'] is None
         assert (await restored.handlers()["create_report"]({"content": "updated", "path": "analysis.md"})).ok
-        assert not restored.output_error()
     finally:
         await assembly.close()
         await restored.close()
@@ -166,7 +161,7 @@ async def test_workspace_report_journal_replay_does_not_rewrite_document(tmp_pat
         assert replayed == original and bridge.artifacts == 1
         assert (tmp_path / "analysis.md").read_text() == "external edit"
         assert restored.snapshot()["workspace_reports"]["analysis.md"]["artifact"]["sha256"] == "digest"
-        assert "changed" in restored.output_error()
+        assert restored.acceptance.fingerprint("answer")["files"]["analysis.md"]
     finally:
         await first.close()
         await restored.close()
@@ -192,7 +187,7 @@ async def test_research_finishes_with_saved_document_and_both_artifact_reference
 
     request = report_request(tmp_path)
     context = make_task_context(request).unwrap()
-    assert any(c.id == "workspace-report" for c in context.identity.constraints)
+    assert not any(c.id == "workspace-report" for c in context.identity.constraints)
     result = (await run_generic_task(request, provider=Provider(), options=TaskRunOptions(max_steps=4))).unwrap()
     assert result.output == answer
     assert (tmp_path / "reports/analysis.md").read_text() == content
@@ -208,7 +203,7 @@ async def test_research_finishes_with_saved_document_and_both_artifact_reference
 
 
 @pytest.mark.asyncio
-async def test_direct_answer_cannot_bypass_workspace_document_contract(tmp_path):
+async def test_plugin_output_configuration_does_not_invent_business_requirements(tmp_path):
     class Provider:
         verification_provider = FixtureVerifier()
         model = "test"
@@ -219,5 +214,5 @@ async def test_direct_answer_cannot_bypass_workspace_document_contract(tmp_path)
     request = report_request(tmp_path)
     request = TaskRequest(request.objective, task_spec={**request.task_spec, "outputs": [{"kind": "report"}]})
     result = await run_generic_task(request, provider=Provider())
-    assert result.ok and result.value.run_result.metrics.outcome == "paused"
-    assert "create_report" in result.value.run_result.context.state.scratch["acceptance"]["reason"]
+    assert result.ok and result.value.run_result.metrics.outcome == "pass"
+    assert not (tmp_path / "report.md").exists()

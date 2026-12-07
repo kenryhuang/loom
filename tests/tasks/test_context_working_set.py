@@ -9,12 +9,12 @@ from loom.contexts.bounded import BoundedContextManager
 from loom.contexts.working_set import encoded
 from loom.core import ok, thaw_json
 from loom.llm.api import LlmMessage, LlmResponse, LlmToolCall
-from loom.tasks.assembly import TaskAssembly
 from loom.tasks.context_review import replay
 from loom.tasks.evidence import artifact_page
 from loom.tasks.file_read import file_read_payload
 from loom.tasks.request import TaskRequest, TaskRunOptions
 from loom.tasks.runner import make_task_context, run_generic_task
+from tests.acceptance_fakes import prepared_assembly as TaskAssembly
 from tests.tasks.test_plugin_runtime import AnswerProvider
 
 

@@ -78,7 +78,7 @@ def binding(assembly):
     from loom.tasks.workspace_probe import ManifestUnavailable, digest, manifest
 
     facts = set()
-    excluded = {"finish", "update_plan", "plan", "complete_node", "revise_workflow", "revise_acceptance_plan"}
+    excluded = {"finish", "update_plan", "plan", "complete_node", "revise_workflow", "revise_verification_methods"}
     for row in current_calls(assembly):
         if row["tool"] in excluded:
             continue
@@ -91,7 +91,7 @@ def binding(assembly):
         facts.add(digest({"tool": row["tool"], "input": row["input"], "ok": row["ok"],
                           "content": (row.get("artifact") or {}).get("sha256"), "current": current}))
     required_counts = {c["id"]: min(c["check"].get("min_calls", 1), sum(r["ok"] for r in matching_calls(assembly, c["check"]["tool_id"])))
-                       for c in (assembly.acceptance.data.get("plan") or {}).get("criteria", []) if c["verifier"] == "tool_call"}
+                       for c in (assembly.acceptance.data.get("plan") or {}).get("methods", []) if c["verifier"] == "tool_call"}
     return digest({"facts": sorted(facts), "required_counts": required_counts})
 
 
@@ -123,9 +123,8 @@ def coalesce_reads(rows):
 def evidence(assembly, *, targets=(), target_tools=(), target_sources=(), expanded=False, criteria=None, full=False, read_artifact=None):
     rows = current_calls(assembly)
     if not rows:
-        # Legacy checkpoints only contain a rolling preview, not a complete call index.
-        return assembly._acceptance_evidence
-    criteria = (assembly.acceptance.data.get("plan") or {}).get("criteria", []) if criteria is None else criteria
+        return []
+    criteria = (assembly.acceptance.data.get("plan") or {}).get("methods", []) if criteria is None else criteria
     selected = {}
 
     def include(row):

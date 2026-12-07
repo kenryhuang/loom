@@ -3,6 +3,7 @@
 import asyncio
 import json
 
+from loom.autonomy.acceptance import planning_requirements
 from loom.autonomy.budget import BudgetLedger, BudgetProvider
 from loom.autonomy.plan_compiler import compile_plan, schema
 from loom.autonomy.plan_evidence import PROTOCOL_VERSION
@@ -10,13 +11,30 @@ from loom.autonomy.planning_stream import planning_response
 from loom.autonomy.stage_planner import normalize_stage_decision
 from loom.core import thaw_json
 from loom.llm.api import LlmMessage
-from loom.llm.structured import ProtocolError, StructuredProtocol, UnsupportedFormat, output_mode, protocol_provider, request_structured, unsupported_format
+from loom.llm.structured import (
+    ProtocolError,
+    ProtocolExhausted,
+    StructuredProtocol,
+    UnsupportedFormat,
+    output_mode,
+    protocol_provider,
+    request_structured,
+    unsupported_format,
+)
 from loom.service.contracts import ServiceError
 from loom.tasks.config import load_task_config
 from loom.tasks.runner import _create_provider
 
 PROMPT = """Plan one small complete stage toward the supplied objective, or review the current stage.
 Return the response contract only. Stage -> Goals -> sequential Work Packages is the only execution hierarchy.
+Task descriptions state WHAT outcome is needed, for whom and within which business scope, never HOW to implement it.
+Do not put tool calls, shell commands, file-reading counts, implementation sequences, algorithms, component construction
+instructions or report templates in objective. Choose decomposition by independently meaningful outcomes, not tool steps.
+For example: "Show session-derived learning recommendations after submission, with clear empty/error states and no
+regression to existing results"; not "Read four files, create a view model, inject props, mount a component and run vitest".
+For investigation, ask the question and require evidence-backed findings with honest unknowns; do not prescribe its answer.
+Names and paths may identify the affected product surface or user-requested artifact, not a mandatory implementation recipe.
+Only explicit original-user process requirements remain binding. The executor chooses implementation and evidence methods.
 No baseline is required to PLAN a discovery stage. Start with kind=discovery when important facts are unknown;
 otherwise propose a concrete delivery stage. Place future stages in the top-level future array alongside stage.
 They are directions only. Never invent implementation evidence.
@@ -34,44 +52,34 @@ product priority and they have asked to choose the next direction, use request_i
 and their tradeoffs, including continuing to wait. Keep waiting when the only trigger is genuinely external.
 For completed reviews, copy criterion_id/criterion_revision and eligible source_refs from acceptance_support.
 An empty acceptance_support source_refs list means that criterion is not proven; do not invent receipts.
-Each work package includes environment (inspect or workspace), execution_tools, and a complete verification plan.
-Each work package's reason explains its business contribution to the parent Goal: what gap it addresses and how its
-output supports the goal outcome. Be specific to that package; do not merely repeat its objective. Keep planning
-revision history, schema corrections, tool-contract repairs and evidence-protocol diagnostics in the top-level reason,
-never in a work package's reason.
-For executable work, verification.unresolved_requirements must be []. Unknown project facts belong in discovery
-scope/assumptions and can be investigated by that work; they are not unresolved verification requirements.
-If an actual verification requirement cannot be met, return request_input or wait with the missing condition.
-Use the supplied actual capability descriptions and tool schemas. inspect allows reading, not arbitrary shell commands.
-Use list_directory and read_file for repository inventory; do not invent command-output requirements for that work.
-The published work contract is authoritative: workers do not infer extra audit/smoke-test requirements from task keywords.
-Before proposing work, reconcile its objective, inherited acceptance, stage non-goals, verification checks and environment.
-Read-only inventory must not require command output. When required execution conflicts with a committed non-goal,
-surface the conflict with request_input instead of publishing contradictory work or silently adding capabilities.
-Workspace permissions are authoritative. A copy or a prompt is not a security sandbox. If explicit required commands
-cannot run in the allowed environment, preserve the requirement and use request_input with the exact missing condition.
-Explicit commands, screenshots and external outcomes must retain concrete matching checks, not semantic substitutes.
-For a revision, required_verification[].criterion lists unproven committed checks. Carry every check into the
-new work packages with its original verifier, check and required_tools. Do not replace a command with a different
-command, even if both are intended to support the same business goal. Add supplemental checks separately.
-Artifact contains lists and tool_call min_calls may be strengthened, never weakened; artifact paths must stay the same.
-A clean-working-tree requirement is not equivalent to unchanged-from-baseline: pre-existing changes can make the
-former fail while the latter passes. Do not silently substitute these checks or commit/discard existing changes to
-make a check pass. If a committed check conflicts with the observed workspace or human guidance, return request_input
-with the exact conflicting criterion and the needed decision, or wait for a concrete external condition.
-Verification scope contains only concrete workspace-relative file/directory paths (e.g. ["src/widget.ts", "tests/widget.test.ts"]).
-Never put prose, acceptance topics, comma-separated lists, command descriptions or "final report" in scope.
-Use [] when file dependencies cannot be named; preserve the full requirement in description and required_tools.
-Every user requirement/constraint and every committed requirement in required_revision/current stage must be preserved.
-Verification methods may change, business requirements may not. Reports can be returned in the final artifact/report;
-writing to a read-only source directory is not required. Use semantic checks for report quality and concrete checks for
-required observations. Do not mark anything passed yourself. Every inherited requirement is independently verified.
+Each work package includes environment, execution_tools, and requirement_refs naming requirement_catalog.available IDs.
+stage.covers copies exact IDs and revisions from that same catalog. Include requirement_catalog.required across work packages.
+The catalog contains original objective requirements and explicitly user-authored stage revisions, not planner suggestions.
+Stage/Goal acceptance text describes proposed outcomes only, not authority to create business requirements.
+Work packages have no generated acceptance checklist. Their requirement_refs identify actual user requirements.
+execution_tools is capability admission metadata, not an instruction to call those tools or proof of success.
+Assign stage covers explicitly across work packages. Do not implicitly assign all parent requirements to the last package.
+Discovery work may have no requirement_refs: it contributes evidence, never a receipt claiming the parent outcome is complete.
+Workers establish a minimum sufficient success definition from original intent after bounded discovery, before execution.
+Do not prescribe mandatory verification commands or counts. User-requested process and actual restrictions remain binding.
+A method may change while the frozen business requirement and evidence strength remain fixed.
+Changing user success requires user authority; replanning cannot approve a worker's definition change.
+If a correction reveals a business conflict, do not keep paraphrasing the same proposal to evade validation.
+Use request_input when scope, priorities or an intended new contribution require a human choice. Ask a concrete
+question grounded in the conflicting outcomes, with meaningful options. Answers guide the next plan; they do
+not silently replace frozen success requirements. Missing inspectable facts call for bounded discovery instead.
+Internal JSON fields, identifiers, references and tool names are the planner's responsibility, not user questions.
+Use actual tool capabilities. Missing access cannot be repaired by changing workspace permissions or success criteria.
 Goal dependencies reference earlier Goal keys. Work packages execute sequentially within a Goal. Keep stages small;
 if implementation paths/commands cannot yet be determined, plan discovery first. Do not produce executable placeholders.
 Human skip_work entries in answers describe skipped attempts, their blockers and unfinished acceptance goals.
 In the next plan, explicitly reconsider how to meet those goals: retry with a viable method, restructure work,
 or explain what must be deferred and why. Skipping is never completion or permission to drop committed acceptance.
-For a current unfinished stage, propose_stage is a full revision; preserve all existing obligations and explain the change.
+Host execution_gap entries in answers report a terminated attempt's verified acceptance gaps: the unsatisfied
+criteria with their missing facts, plus the criteria that attempt already demonstrated. Re-plan the remaining
+criteria with a viable method or decomposition, or explain what must wait. Demonstrated criteria are observations
+from that attempt only and never close acceptance on their own.
+For a current unfinished stage, propose_stage is a full revision; preserve original user requirements and explain the change.
 Use review_stage completed only with complete recorded acceptance support; otherwise revise with propose_stage or request_input.
 wait means a concrete external condition or no valuable new work, never an invented permission requirement.
 Complete only finite objectives whose original criteria have recorded evidence. Learning is not delivery evidence.
@@ -82,6 +90,7 @@ Return minified JSON without pretty-printing, so large plans fit the output budg
 
 def model_context(payload):
     """Completed deliveries appear once in the index when planning a new stage."""
+    payload = {**payload, 'requirement_catalog': planning_requirements(payload)}
     if payload["stage"] is not None:
         return payload  # Reviews and revisions need the current execution contracts.
     index = payload["delivery_index"]
@@ -110,21 +119,49 @@ class PlanPlanner:
             self.store.event(db, agent["id"], "plan.protocol." + kind, dict(agent_run_id=run_id, **data))
 
     def propose(self, agent, payload, envs, run_id, checkpoint, *, validation_context):
+        # An incoherent host definition cannot be repaired by paying the model
+        # to alternate between forbidden references and missing coverage.
+        planning_requirements(validation_context)
         compiled = None
+        direction = None
 
         def validate(value):
-            nonlocal compiled
+            nonlocal compiled, direction
+            compiled, direction = None, None
             try:
                 compiled = compile_plan(self.service, agent, validation_context, value, envs, run_id, self.store.now())
-            except (ServiceError, ValueError, KeyError, TypeError) as exc:
-                raise ProtocolError("plan_compile", getattr(exc, "details", {}).get("issues") or
+            except ServiceError as exc:
+                if exc.code == 'PLAN_DIRECTION':
+                    direction = exc.details
+                code = {'PLAN_DIRECTION': 'plan_direction', 'PLAN_SCHEMA': 'plan_schema',
+                        'ACCEPTANCE_REFERENCE': 'plan_reference'}.get(exc.code, 'plan_contract')
+                raise ProtocolError(code, getattr(exc, "details", {}).get("issues") or
                                     [dict(path="/", message=str(exc))]) from exc
+            except (KeyError, TypeError, ValueError) as exc:
+                raise RuntimeError('Internal plan compiler error: ' + str(exc)) from exc
             return value
+
+        def clarification():
+            # Only typed business conflicts reach the user. Never ask them to repair JSON or IDs.
+            target = direction['existing'][:1000]
+            return dict(action='request_input', source_refs=[],
+                reason='Planning needs a direction decision: the proposed delivery overlaps existing work. No new plan has been published.',
+                question=f'The next proposed delivery overlaps this existing result: {target}\n'
+                         'What should the next stage contribute? Specify a new outcome, explain what changed and needs rechecking, '
+                         'or defer further work. Existing success requirements remain in force; changing them needs an explicit revision.',
+                options=['Pursue a new outcome — specify the added capability or question.',
+                         'Recheck the existing result — explain the changed facts or unresolved problem.',
+                         'Defer further work until new facts or priorities arise.'])
 
         callback = self.service.agent_plan_provider
         if callback:
             proposal, _ = normalize_stage_decision(callback(agent, payload))
-            value = validate(proposal)
+            try:
+                value = validate(proposal)
+            except ProtocolError as exc:
+                if exc.code != 'plan_direction' or not direction:
+                    raise
+                value = validate(clarification())
         else:
             if not self.service.config_path:
                 raise ServiceError("Configure a planning model before planning a stage", 409)
@@ -148,7 +185,14 @@ class PlanPlanner:
                     raise error
                 return result.value
 
-            value = asyncio.run(request_structured(protocol=protocol, payload=payload, send=send, validate=validate,
-                event=lambda kind, data: self.record_protocol(agent, run_id, kind, data), mode=output_mode(provider), max_corrections=3)).value
+            try:
+                value = asyncio.run(request_structured(protocol=protocol, payload=payload, send=send, validate=validate,
+                    event=lambda kind, data: self.record_protocol(agent, run_id, kind, data), mode=output_mode(provider), max_corrections=1)).value
+            except ProtocolExhausted as exc:
+                if exc.code != 'plan_direction' or not direction:
+                    raise
+                decision = clarification()
+                asyncio.run(self.record_protocol(agent, run_id, 'clarification', dict(code=exc.code, issues=exc.issues)))
+                value = validate(decision)
         checkpoint(value)
         return value, compiled

@@ -35,19 +35,15 @@ PLANNING_PROTOCOL = StructuredProtocol(
                 "maxItems": 3,
                 "items": {
                     "type": "object",
-                    "required": ["objective", "acceptance", "reason"],
+                    "required": ["objective", "reason"],
                     "additionalProperties": False,
                     "properties": {
-                        "objective": {"type": "string", "minLength": 1, "maxLength": 100000, "pattern": r"\S"},
-                        "acceptance": {
-                            "type": "array",
-                            "minItems": 1,
-                            "maxItems": 30,
-                            "items": {"type": "string", "minLength": 1, "maxLength": 4000, "pattern": r"\S"},
-                        },
+                        "objective": {"type": "string", "minLength": 1, "maxLength": 4000, "pattern": r"\S",
+                                      "description": "Requested result or investigation question; no execution recipe."},
                         "reason": {"type": "string", "minLength": 1, "maxLength": 100000, "pattern": r"\S"},
                         "estimated_seconds": {"type": "integer", "minimum": 30, "maximum": 14400},
                         "estimated_tokens": {"type": "integer", "minimum": 1000, "maximum": 100000000},
+                        "requirement_refs": {"type": "array", "items": {"type": "string"}},
                         "required_tools": {"type": "array", "maxItems": 32, "items": {"type": "string", "minLength": 1}},
                     },
                 },
@@ -112,8 +108,12 @@ class AgentPlanner:
                     LlmMessage(
                         "system",
                         'Plan bounded work for this explicit goal. Return only a complete JSON object {"work_packages":'
-                        '[{"objective":"...","acceptance":["..."],"reason":"..."}]}, without Markdown or commentary. '
-                        "Use 1–3 concise sequential packages. Preserve the supplied goal and acceptance. "
+                        '[{"objective":"...","reason":"..."}]}, without Markdown or commentary. '
+                        "Use 1–3 concise sequential packages. Describe WHAT result or investigation is needed, not HOW to execute it. "
+                        "Do not prescribe reading counts, commands, tool sequences, algorithms, component construction steps or report templates "
+                        "in objective. Do not generate acceptance checklists; requirement_refs names actual user requirements. "
+                        "Leave implementation and evidence methods to the executor; preserve only original-user process constraints. "
+                        "Assign requirement_refs from original goal acceptance_criteria explicitly. "
                         "Token admission uses one shared daily quota; legacy objective, Goal, work and learning quotas are inactive. "
                         "Estimate active execution time for each package as estimated_seconds (30–14400); this is an estimate, not a deadline. "
                         "Also estimate total model tokens for execution and verification as estimated_tokens (1000–100000000). "
@@ -166,26 +166,23 @@ class AgentPlanner:
             raise ServiceError("Planner must return 1–3 work packages")
         normalized = []
         for item in items:
-            strict(item, {"objective", "acceptance", "reason", "estimated_seconds", "estimated_tokens", "required_tools"})
-            criteria = strings(item.get("acceptance", []), "acceptance")
-            if not criteria:
-                raise ServiceError("Work package requires acceptance criteria")
+            strict(item, {"objective", "reason", "estimated_seconds", "estimated_tokens", "required_tools", "requirement_refs"})
+            assigned = strings(item.get('requirement_refs', []), 'requirement_refs')
+            if not set(assigned) <= {c['id'] for c in goal.get('acceptance_criteria', [])}:
+                raise ServiceError('Work references an unknown user requirement')
             from loom.autonomy.contracts import integer
 
-            estimate = integer(item.get("estimated_seconds", max(180, min(1800, len(criteria) * 120))), "estimated_seconds", 30, 14400)
+            estimate = integer(item.get("estimated_seconds", 180), "estimated_seconds", 30, 14400)
             normalized.append(
                 dict(
                     objective=text(item.get("objective"), "objective"),
-                    acceptance=criteria,
+                    acceptance=[c['text'] for c in goal.get('acceptance_criteria', []) if c['id'] in assigned], requirement_refs=assigned,
                     reason=text(item.get("reason"), "reason"),
                     estimated_seconds=estimate,
-                    estimate_basis="model" if "estimated_seconds" in item else "acceptance_count_fallback",
+                    estimate_basis="model" if "estimated_seconds" in item else "default",
                     estimated_tokens=integer(item.get("estimated_tokens", agent["role"]["budget"]["work_tokens"]), "estimated_tokens", 1, 100000000),
                     token_estimate_basis="model" if "estimated_tokens" in item else "role_budget_fallback",
                     required_tools=strings(item.get('required_tools', []), 'required_tools', 32),
                 )
             )
-        # Last package must integrate and verify the original complete goal.
-        normalized[-1]["acceptance"] = list(dict.fromkeys([*normalized[-1]["acceptance"], *goal["acceptance"]]))
-        normalized[-1]["objective"] += "\nOverall delivery: " + goal["objective"]
         return normalized

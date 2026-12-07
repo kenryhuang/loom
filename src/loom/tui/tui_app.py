@@ -73,7 +73,7 @@ PLAN_PRESENTATION_EVENTS = {
 }
 
 WORKFLOW_PRESENTATION_EVENTS = {
-    "workspace.probed", "acceptance.plan.accepted", "acceptance.plan.revised", "acceptance.verifying",
+    "workspace.probed", "acceptance.contract.frozen", "acceptance.methods.revised", "acceptance.verifying",
     "verification.started", "verification.completed", "acceptance.gate.passed", "acceptance.gate.blocked",
     "workflow.routing.requested",
     "workflow.route.selected",

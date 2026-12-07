@@ -143,8 +143,8 @@ class CaseCatalog:
             events = [json.loads(row[0]) for row in db.execute('''SELECT body FROM events WHERE session_id=?
                 AND json_extract(body,'$.run_id')=? AND json_extract(body,'$.type') IN
                 ('run.started','task.goal.revised','skill.retrieved','memory.retrieved',
-                 'acceptance.gate.passed','acceptance.gate.blocked','acceptance.plan.accepted',
-                 'acceptance.plan.revised','run.failed') ORDER BY seq''', (session['session_id'], run))]
+                 'acceptance.gate.passed','acceptance.gate.blocked','acceptance.contract.frozen',
+                 'acceptance.methods.revised','run.failed') ORDER BY seq''', (session['session_id'], run))]
         selected = [e for e in events if e.get('run_id') == run]
         started = next((e['payload'] for e in selected if e['type'] == 'run.started'), {})
         acceptance = [e['type'] for e in selected if e['type'] in {'acceptance.gate.passed', 'acceptance.gate.blocked'}]
@@ -153,8 +153,9 @@ class CaseCatalog:
         if not started.get('task_episode_id') or not started.get('task_contract'):
             return outcomes  # Never attach today's objective to a supposedly certain historic episode.
         contract = {**started['task_contract'], 'acceptance_revisions': [dict(event_id=e['event_id'], seq=e['seq'],
-                    plan=e['payload'].get('acceptance', {}).get('plan')) for e in selected
-                    if e['type'] in {'acceptance.plan.accepted', 'acceptance.plan.revised'}]}
+                    contract=e['payload'].get('acceptance', {}).get('contract'),
+                    methods=e['payload'].get('acceptance', {}).get('plan')) for e in selected
+                    if e['type'] in {'acceptance.contract.frozen', 'acceptance.methods.revised'}]}
         revisions = []
         exposures, memories = [], []
         for event in selected:

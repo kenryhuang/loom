@@ -64,11 +64,11 @@ export function renderDeepDashboard(view, data, dimensions) {
     const state = acceptance?.state, results = state?.results || [];
     fields(goal, [["Goal", latest.objective || facts.goal_revisions?.find(g => g.id === latest.goal_revision_id)?.objective],
       ["Execution", label(latest.execution_status || base.execution_status)],
-      ["Runtime acceptance", state ? `${label(state.state)} · ${results.filter(r => r.status === "passed").length}/${state.plan?.criteria?.length || 0} checks` : "Not recorded for this goal"],
+      ["Runtime acceptance", state ? `${label(state.state)} · ${results.filter(r => r.status === "satisfied").length}/${state.contract?.requirements?.length || 0} checks` : "Not recorded for this goal"],
       ["Assurance", acceptance ? label(acceptance.assurance || results[0]?.assurance || "unspecified") : null],
       ["Independent verification", ({achieved: "Verified", not_achieved: "Requirements not met", partially_verified: "Partly verified"})[latest.status] || (latest.verification_count ? "Evidence incomplete" : "No independent receipts")]]);
-    if (state?.plan?.criteria?.length) table(goal, ["Acceptance condition", "Status", "Evidence basis"], state.plan.criteria.map(r => {
-      const result = results.find(v => v.criterion_id === r.id);
+    if (state?.contract?.requirements?.length) table(goal, ["Acceptance condition", "Status", "Evidence basis"], state.contract.requirements.map(r => {
+      const result = results.find(v => v.requirement_id === r.id);
       return [r.description, badge(label(result?.status || "pending"), result?.status), result?.reason];
     }));
     if (latest.verification_count) {

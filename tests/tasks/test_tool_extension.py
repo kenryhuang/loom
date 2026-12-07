@@ -6,6 +6,7 @@ import pytest
 from loom.tasks.assembly import TaskAssembly, normalize_task_spec
 from loom.tasks.request import TaskRequest
 from loom.tasks.runner import make_task_context
+from loom.tasks.success_contract import intent_record
 from loom.tasks.tool_extension import extension
 
 
@@ -66,10 +67,11 @@ def test_visibility_budget_keeps_work_and_acceptance_required_tools(tmp_path):
     config['workflow']['mode'] = 'off'
     config["tools"].update(collections=["filesystem", "shell", "task_control"],
                            budget={"max_tools": 1, "max_tool_schema_tokens": 1})
-    request = TaskRequest("Read and validate", task_spec=config, metadata={"autonomy": {"required_tools": ["shell_execute"]}})
+    request = TaskRequest("Read and validate", task_spec=config,
+                          metadata={"autonomy": {"required_tools": ["shell_execute"], "intent": intent_record(TaskRequest("Read and validate"))}})
     assembly = TaskAssembly(request)
     try:
-        assembly.acceptance.data["plan"] = {"criteria": [{"verifier": "tool_call", "check": {"tool_id": "read_file"}}]}
+        assembly.acceptance.data["plan"] = {"methods": [{"verifier": "tool_call", "check": {"tool_id": "read_file"}}]}
         context = make_task_context(request, assembly=assembly).unwrap()
         visible = {ref.id for ref in assembly.resolve_tools(context)}
         assert {"finish", "shell_execute", "read_file"} <= visible
@@ -79,17 +81,15 @@ def test_visibility_budget_keeps_work_and_acceptance_required_tools(tmp_path):
 
 
 def test_new_capability_block_replaces_stale_completion_decision(tmp_path):
-    from loom.tasks.acceptance import AcceptanceBlocked
+    from loom.tasks.success_contract import DefinitionError
 
     assembly = TaskAssembly(TaskRequest('Validate', task_spec=spec(tmp_path)))
     try:
         assembly.acceptance.data.update(decision={'reason_code': 'ACCEPTANCE_REPAIR_REQUIRED'}, plan={
-            'criteria': [{'id': 'check', 'description': 'Execute validation', 'verifier': 'semantic',
+            'methods': [{'id': 'check', 'description': 'Execute validation', 'verifier': 'semantic',
                           'required_tools': ['shell_execute']}]})
-        with pytest.raises(AcceptanceBlocked):
-            assembly.acceptance.require_capabilities()
-        public = assembly.acceptance.public()
-        assert public['decision'] is None
-        assert public['cause_code'] == 'ACCEPTANCE_CAPABILITY_UNAVAILABLE'
+        with pytest.raises(DefinitionError):
+            assembly.acceptance.require_capabilities(assembly.acceptance.data['plan']['methods'])
+        assert assembly.acceptance.data['contract'] is None
     finally:
         asyncio.run(assembly.close())

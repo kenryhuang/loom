@@ -173,8 +173,19 @@ export class AgentsView {
     await this.refresh();
   }
   async act(action) {
-    try { await action(); await this.refresh({force:true}); }
-    catch (error) { this.showError(error); }
+    const pending={generation:this.generation,agentId:this.selected};
+    if(this.pendingAction?.generation===pending.generation && this.pendingAction.agentId===pending.agentId)return;
+    this.pendingAction=pending;
+    const current=()=>this.generation===pending.generation && this.selected===pending.agentId;
+    try { await action(); if(current())await this.refresh({force:true}); }
+    catch (error) {
+      // Refresh a rejected command's source state, never replay a mutation with
+      // a newer revision: the underlying task or configuration may have changed.
+      if(current() && error.status===409){
+        try { await this.refresh({force:true}); } catch { /* Preserve the command error. */ }
+      }
+      if(current())this.showError(error);
+    } finally { if(this.pendingAction===pending)this.pendingAction=null; }
   }
   updateManualSchedule(detail) {
     const pending=this.manualSchedule, scheduler=detail.scheduler || detail.execution?.scheduler;
