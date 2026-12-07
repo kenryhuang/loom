@@ -10,7 +10,6 @@ from loom.runtime import PlanMode
 from loom.tasks.profiles import select_task_profile
 from loom.tasks.request import TaskHarness, TaskRequest, TaskRunOptions
 from loom.tasks.runner import make_task_context, run_generic_task
-from tests.acceptance_fakes import FixtureVerifier
 
 
 class RecordingTraceSink:
@@ -123,7 +122,6 @@ def test_task_harness_rejects_unknown_allowed_tool(tmp_path):
 
 
 class FakeTaskProvider:
-    verification_provider = FixtureVerifier()
 
     model = "fake-task-model"
 
@@ -167,7 +165,6 @@ class FakeTaskProvider:
 
 
 class MalformedThenFinalTaskProvider:
-    verification_provider = FixtureVerifier()
 
     model = "malformed-then-final-model"
 
@@ -195,7 +192,6 @@ class MalformedThenFinalTaskProvider:
 
 
 class FakeEditTaskProvider:
-    verification_provider = FixtureVerifier()
 
     model = "fake-edit-task-model"
 
@@ -257,7 +253,6 @@ class FakeEditTaskProvider:
 
 
 class StreamingTaskProvider:
-    verification_provider = FixtureVerifier()
 
     model = "fake-streaming-task-model"
 
@@ -282,7 +277,6 @@ class StreamingTaskProvider:
 
 
 class ForcedPlanTaskProvider:
-    verification_provider = FixtureVerifier()
 
     model = "fake-plan-task-model"
 
@@ -407,7 +401,6 @@ class ForcedPlanTaskProvider:
 
 
 class AutoBoundaryPlanProvider:
-    verification_provider = FixtureVerifier()
 
     model = "fake-auto-boundary-plan-model"
 
@@ -479,7 +472,6 @@ class AutoBoundaryPlanProvider:
 
 
 class AutoReactTaskProvider:
-    verification_provider = FixtureVerifier()
 
     model = "fake-auto-react-model"
 
@@ -526,7 +518,6 @@ class AutoReactTaskProvider:
 
 
 class AutoUpgradePlanProvider:
-    verification_provider = FixtureVerifier()
 
     model = "fake-auto-upgrade-plan-model"
 
@@ -579,7 +570,6 @@ class AutoUpgradePlanProvider:
 
 
 class FailureReviewPlanProvider:
-    verification_provider = FixtureVerifier()
 
     model = "fake-failure-review-plan-model"
 
@@ -641,7 +631,6 @@ class FailureReviewPlanProvider:
 
 
 class OneToolPerResponsePlanProvider:
-    verification_provider = FixtureVerifier()
 
     model = "fake-one-tool-per-response-plan-model"
 
@@ -726,7 +715,6 @@ class OneToolPerResponsePlanProvider:
 
 
 class RecoveringForcedPlanProvider:
-    verification_provider = FixtureVerifier()
 
     model = "fake-recovering-plan-model"
 
@@ -829,7 +817,6 @@ class RecoveringForcedPlanProvider:
 
 @dataclass(frozen=True)
 class OverlayRecordingProvider:
-    verification_provider = FixtureVerifier()
 
     api_key: str = "secret-key"
     model: str = "fixed-model"
@@ -1220,6 +1207,6 @@ def test_run_generic_task_merges_harness_request_options_without_changing_provid
             "model": "fixed-model",
             "base_url": "https://provider.invalid/v1",
             "request_options": {"enable_thinking": True, "thinking_budget": 1024},
-            "tool_names": ("read_file", "request_success_revision", "revise_verification_methods"),
+            "tool_names": ("read_file",),
         }
     ]

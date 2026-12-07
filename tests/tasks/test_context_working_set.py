@@ -9,12 +9,12 @@ from loom.contexts.bounded import BoundedContextManager
 from loom.contexts.working_set import encoded
 from loom.core import ok, thaw_json
 from loom.llm.api import LlmMessage, LlmResponse, LlmToolCall
+from loom.tasks.assembly import TaskAssembly
 from loom.tasks.context_review import replay
 from loom.tasks.evidence import artifact_page
 from loom.tasks.file_read import file_read_payload
 from loom.tasks.request import TaskRequest, TaskRunOptions
 from loom.tasks.runner import make_task_context, run_generic_task
-from tests.acceptance_fakes import prepared_assembly as TaskAssembly
 from tests.tasks.test_plugin_runtime import AnswerProvider
 
 
@@ -31,13 +31,22 @@ class Artifacts:
         return deepcopy(self.values[digest])
 
 
+class Sink:
+    def __init__(self):
+        self.events = []
+
+    async def emit(self, event):
+        self.events.append(event)
+        return ok(None)
+
+
 def source(state, key="read1", text="plan is consumed", path="page.ts", start=0, version=None):
     output = file_read_payload(text.encode(), path, "/workspace/" + path)
     output["resource"]["byte_range"] = [start, start + len(text.encode())]
     if version:
         output["resource"]["after_sha256"] = version
     receipt = {"id": "tool:run:" + key, "tool": "read_file", "ok": True, "input": json.dumps({"path": path}),
-               "artifact": state.publish_artifact({"input": {"path": path}, "output": output}, "acceptance_tool_evidence"),
+               "artifact": state.publish_artifact({"input": {"path": path}, "output": output}, "tool_call_evidence"),
                "artifact_format": "call", "goal_digest": "goal"}
     state.observe_tool(receipt, output, workspace="/workspace")
     return receipt, output
@@ -96,7 +105,7 @@ def test_notes_are_atomic_idempotent_and_not_acceptance():
         with pytest.raises(ValueError):
             state.update_notes(bad)
         assert state.data == before
-    assert "passed" not in encoded(state.data) and "acceptance is independent" in result["note"]
+    assert "passed" not in encoded(state.data) and "claims" in result["note"]
 
 
 @pytest.mark.parametrize("mutation", [
@@ -180,7 +189,6 @@ async def test_crash_between_receipt_and_checkpoint_replays_sources_and_notes(tm
     (tmp_path / "page.ts").write_text("plan is consumed")
     request = review_request(tmp_path)
     original = TaskAssembly(request)
-    original.acceptance.goal(make_task_context(request, assembly=original).unwrap())
     before = original.snapshot()
     result = (await original.handlers()["read_file"]({"path": "page.ts"}, {"metadata": {"tool_call_id": "read1"}})).unwrap()
     state = original.context_manager.working_set
@@ -196,7 +204,7 @@ async def test_crash_between_receipt_and_checkpoint_replays_sources_and_notes(tm
     replay(restored, result)
     replay(restored, note_result)
     assert restored.context_manager.working_set.data == after
-    assert len(restored._acceptance_calls) == 1
+    assert len(restored._call_journal) == 1
     await original.close()
     await restored.close()
 
@@ -305,7 +313,6 @@ async def test_managed_session_restores_notes_before_next_model_request(tmp_path
     from loom.runtime.checkpoints import decode, encode
     from loom.tasks.runner import make_task_loop
     from tests.llm.test_managed_step import Execution
-    from tests.tasks.test_acceptance import Sink
 
     class Journal(Execution):
         def __init__(self):
@@ -353,7 +360,7 @@ async def test_managed_session_restores_notes_before_next_model_request(tmp_path
     async def execute():
         assembly = TaskAssembly(request, execution=journal)
         journal.current = assembly
-        assembly.configure_acceptance(provider)
+        assembly.configure(provider)
         context = make_task_context(request, assembly=assembly).unwrap()
         if journal.checkpoint:
             assembly.restore(journal.checkpoint["plugin_states"])
@@ -422,27 +429,6 @@ async def test_parallel_dag_lanes_keep_notes_isolated_and_merge_explicit_results
     result = (await run_generic_task(replace(request, task_spec=specification), provider=Provider(),
                                      options=TaskRunOptions(max_steps=5))).unwrap()
     assert result.run_result.context.state.scratch["review_working_set"]["findings"] == 2
-
-
-@pytest.mark.asyncio
-async def test_acceptance_prioritizes_citations_without_accepting_claims(tmp_path):
-    from loom.tasks.acceptance_evidence import evidence
-
-    (tmp_path / "page.ts").write_text("actual implementation contradicts the note")
-    assembly = TaskAssembly(review_request(tmp_path))
-    await assembly.handlers()["read_file"]({"path": "page.ts"})
-    state = assembly.context_manager.working_set
-    identifier = next(iter(state.data["sources"]))
-    state.update_notes(notes(state, identifier, claim="unverified optimistic claim"))
-    for i in range(60):
-        (tmp_path / f"noise{i}.txt").write_text("unrelated")
-        await assembly.handlers()["read_file"]({"path": f"noise{i}.txt"})
-    rows = evidence(assembly, criteria=[{"id": "wiring", "verifier": "semantic", "scope": [], "check": {}}])
-    assert rows[1]["id"] == identifier
-    assert "actual implementation contradicts" in rows[1]["output"]
-    assert "optimistic claim" not in rows[1]["output"]
-    assert assembly.acceptance.data["state"] != "passed"
-    await assembly.close()
 
 
 @pytest.mark.asyncio

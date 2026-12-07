@@ -16,16 +16,13 @@ from loom.runtime.plugin_contracts import PluginManifest
 from loom.runtime.workflow import WorkflowController
 from loom.service.contracts import ServiceError, validate_create
 from loom.service.scheduler import ready_sessions
-from loom.tasks.assembly import default_plugin_registry, load_task_spec
+from loom.tasks.assembly import TaskAssembly, default_plugin_registry, load_task_spec
 from loom.tasks.request import TaskRequest, TaskRunOptions
 from loom.tasks.runner import make_task_context, run_generic_task
 from loom.tools.collections import ToolCollection
-from tests.acceptance_fakes import FixtureVerifier
-from tests.acceptance_fakes import prepared_assembly as TaskAssembly
 
 
 class AnswerProvider:
-    verification_provider = FixtureVerifier()
     model = "test"
 
     async def chat(self, messages, tools=None, cancellation=None, tool_choice=None):
@@ -110,7 +107,6 @@ async def test_workflow_revision_does_not_complete_the_running_node():
     root["status"] = "running"
 
     class Provider(AnswerProvider):
-        verification_provider = FixtureVerifier()
         calls = 0
 
         async def chat(self, messages, tools=None, cancellation=None, tool_choice=None):
@@ -194,7 +190,7 @@ async def test_plugin_output_configuration_is_not_a_business_gate():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("plugin", ["dynamic", "legacy_planning"])
-async def test_rejected_finish_keeps_workflow_unfinished(plugin):
+async def test_finish_completes_ready_workflow(plugin):
     config = {"plugin": plugin} if plugin == "dynamic" else {"plugin": plugin, "mode": "force"}
     request = TaskRequest("Research", task_spec={"workflow": config, "outputs": [{"kind": "report", "require_evidence_refs": True}]})
     assembly = TaskAssembly(request)
@@ -207,8 +203,7 @@ async def test_rejected_finish_keeps_workflow_unfinished(plugin):
         item = workflow.controller.state.items[0]
         workflow.controller.update("Read", ({"id": item.id, "content": item.content, "status": "completed"},)).unwrap()
     result = (await assembly.handlers()["finish"]({"report": "No sources yet"})).unwrap()
-    assert thaw_json(result.value)["accepted"] is False
-    assert workflow.unfinished()
+    assert thaw_json(result.value)["completed"] is True
     await assembly.close()
 
 
@@ -311,7 +306,6 @@ async def test_tool_collection_can_be_registered_without_changing_runner():
     registry.register("tools", "catalog", lambda config, request: collection)
 
     class Provider(AnswerProvider):
-        verification_provider = FixtureVerifier()
         async def chat(self, messages, tools=None, cancellation=None, tool_choice=None):
             if not any(message.role == "tool" for message in messages):
                 return ok(LlmResponse("", (LlmToolCall("lookup", "lookup", "{}"),)))

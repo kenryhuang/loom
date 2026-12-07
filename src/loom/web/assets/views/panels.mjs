@@ -1,7 +1,5 @@
 import { element } from "../markdown.mjs";
 import { parseBudget, canReviseTask } from "../state.mjs";
-import { acceptanceBudgetText } from '../activity/acceptance.mjs';
-import { acceptanceChecklist } from './acceptance-checklist.mjs';
 
 function panel(title) {
   const root = element("section", "panel");
@@ -94,45 +92,6 @@ export function builtinPanels() {
           }
         },
       };
-    })
-    .register("acceptance", (actions) => {
-      const root = panel("Task acceptance"), body = element("div");
-      root.append(body);
-      let signature, checklistScope;
-      return {element: root, update(state) {
-        const current = state.acceptance_run_id === state.run?.id ? state.acceptance : null;
-        const next = JSON.stringify([current, state.acceptance_current_check, state.workspace_profile]);
-        if (signature === next) return;
-        signature = next;
-        const scope = JSON.stringify([state.run?.id, current?.goal_digest, current?.revision]);
-        const expanded = new Set(scope === checklistScope
-          ? [...body.querySelectorAll('.acceptance-item[open]')].map(row => row.dataset.criterionId) : []);
-        checklistScope = scope;
-        body.replaceChildren();
-        if (!current) {body.append(element("p", "muted", "Acceptance will be prepared from the task and workspace.")); return;}
-        const headline = element("div", "acceptance-state");
-        headline.dataset.status = current.state === 'passed' ? 'passed' : current.state === 'blocked' ? 'blocked' : current.state === 'needs_repair' ? 'failed' : 'pending';
-        const symbols = {passed: '✓', blocked: '⊘', needs_repair: '×', verifying: '↻'};
-        const icon = element('span', 'acceptance-status-icon', symbols[current.state] || '○'); icon.setAttribute('aria-hidden', 'true');
-        headline.append(icon, element("strong", "", (current.state === "not_ready" && !current.plan ? "Defining success" : ({not_ready: "Ready to work", verifying: "Verifying", passed: "Passed", needs_repair: "Needs repair", blocked: "Blocked", definition_blocked: "Success definition needs clarification", awaiting_evidence: "Waiting for evidence", verifier_error: "Verifier unavailable"})[current.state]) || current.state));
-        body.append(headline, element("p", "muted acceptance-reason", current.reason));
-        if (state.acceptance_current_check) body.append(element("p", "acceptance-current-check", state.acceptance_current_check));
-        body.append(acceptanceChecklist(current, state.acceptance_current_check, actions, expanded));
-        if (current.budget) {
-          const budget = element('details', 'acceptance-budget-details');
-          budget.append(element('summary', '', 'Acceptance budget'), element('p', 'muted small', acceptanceBudgetText(current)));
-          if (current.state === 'blocked') budget.append(element('p', 'muted small', current.budget.renewal));
-          if (current.budget.previous?.sha256) {
-            const previous = element('button', 'output-link', 'View previous allocation');
-            previous.onclick = () => actions.artifact(current.budget.previous.sha256);
-            budget.append(previous);
-          }
-          body.append(budget);
-        }
-        for (const issue of current.issues || []) body.append(element("p", "notice", issue.reason));
-        const profile = state.workspace_profile;
-        if (profile) body.append(element("p", "muted small", `Workspace: ${profile.workspace} · ${profile.files?.length || 0} discovered entries · ${profile.limitations?.length || 0} probe limitations`));
-      }};
     })
     .register("budget", (actions) => {
       const root = panel("Token budget"),

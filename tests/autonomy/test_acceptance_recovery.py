@@ -1,6 +1,4 @@
-"""Verify failures cannot grant new capabilities or rewrite the user's success line."""
-
-from copy import deepcopy
+"""Blocked or transient work stays recoverable without capability reassembly."""
 
 import pytest
 
@@ -8,16 +6,15 @@ from loom.tasks.recovery import assess
 from tests.autonomy.test_queue_scheduling import paused_work
 
 
-@pytest.mark.parametrize('kind', ['definition_issue', 'method_issue', 'evidence_unavailable', 'evidence_gap'])
-def test_verifier_problems_remain_manual_without_reassembly(agent_service, kind):
-    service, facade, aid, work, sid = paused_work(agent_service, 'Verification needs attention')
+@pytest.mark.parametrize('code', ['UNKNOWN', 'EXECUTION_UNKNOWN'])
+def test_blocked_work_remains_manual_without_reassembly(agent_service, code):
+    service, facade, aid, work, sid = paused_work(agent_service, 'Work needs attention')
     def blocked(state, emit, db):
-        state['acceptance'] = dict(state='awaiting_evidence', reason='Missing observation',
-            issues=[dict(kind=kind, requirement_ids=['result'], reason='Missing observation')])
+        state['plan'] = dict(items=[dict(id='step_1', status='blocked', blocker=dict(code=code))])
     service.store.update(sid, blocked)
-    before = deepcopy(service.snapshot(sid)['task']['task_spec'])
+    before = service.snapshot(sid)['task']['task_spec']
     def unexpected(*args, **kwargs):
-        pytest.fail('Verifier failure must not invoke automatic capability reassembly')
+        pytest.fail('Blocked work must not invoke automatic capability reassembly')
     service.setup_recommender = unexpected
     facade.supervisor.scheduler.advance(aid, manual=True)
     state = service.snapshot(sid)
@@ -26,9 +23,8 @@ def test_verifier_problems_remain_manual_without_reassembly(agent_service, kind)
     assert assess(state)['mode'] == 'manual'
 
 
-def test_transient_transport_can_resume_without_resetting_success():
-    state = dict(task=dict(objective='Original outcome'), run=dict(id='run'),
-        acceptance=dict(cause_code='ACCEPTANCE_TIMEOUT', issues=[], reason='Transport timeout'))
+def test_transient_stop_can_resume_without_resetting_progress():
+    state = dict(task=dict(objective='Original outcome'), run=dict(id='run', stop_code='ACTIVE_TIME_BUDGET_EXCEEDED'))
     recovery = assess(state)
     assert recovery['mode'] == 'resume'
     assert recovery['reset'] == []

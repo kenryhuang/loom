@@ -72,13 +72,10 @@ async def test_shared_budget_declines_new_agents_and_returns_work_to_main():
         model = "fixture"
         async def chat(self, *args, **kwargs):
             raise AssertionError("No branch request can spend the integration reserve")
-    assembly.configure_acceptance(NoCalls(), limits={"max_llm_calls": 2})
+    assembly.configure(NoCalls(), limits={"max_llm_calls": 2})
     async def emit(event):
         return ok(None)
     context = make_task_context(request, assembly=assembly).unwrap()
-    async def prepared(context, runtime, checkpoint):
-        return context
-    assembly.prepare_acceptance = prepared
     runtime = SimpleNamespace(run_id=context.run_id, trace_id="trace", loop_id="main", cancellation=CancellationToken(),
                               trace_sink=SimpleNamespace(emit=emit))
     result = (await run_lanes(assembly.workflow, context, runtime, assembly.workflow.controller.nodes)).unwrap()
@@ -249,7 +246,7 @@ async def test_durable_read_cohort_pauses_and_restores_without_replaying_complet
 
     async def execute():
         assembly = TaskAssembly(request, execution=bridge)
-        assembly.configure_acceptance(provider)
+        assembly.configure(provider)
         context = make_task_context(request, assembly=assembly).unwrap()
         if bridge.checkpoint:
             context = bridge.checkpoint["context"]

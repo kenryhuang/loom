@@ -751,61 +751,6 @@ pre {
   border-style: dashed;
   cursor: text;
 }
-.acceptance-state, .acceptance-count {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  color: var(--check-color, var(--muted));
-}
-.acceptance-state { font-size: 15px; }
-.acceptance-state[data-status="passed"], .acceptance-count[data-status="satisfied"], .acceptance-item[data-status="satisfied"] { --check-color: #77dfb0; }
-.acceptance-state[data-status="pending"], .acceptance-count[data-status="pending"], .acceptance-item[data-status="pending"] { --check-color: #9db9e8; }
-.acceptance-state[data-status="blocked"], .acceptance-count[data-status="undetermined"], .acceptance-item[data-status="undetermined"] { --check-color: #f2c577; }
-.acceptance-state[data-status="failed"], .acceptance-count[data-status="violated"], .acceptance-item[data-status="violated"] { --check-color: var(--danger); }
-.acceptance-reason { overflow-wrap: anywhere; font-size: 12px; }
-.acceptance-current-check { padding: 9px 11px; background: var(--raised); border-radius: 7px; font-size: 12px; }
-.acceptance-progress { display: grid; gap: 8px; margin: 16px 0 12px; }
-.acceptance-progress > strong { font-size: 12px; }
-.acceptance-progress progress { width: 100%; height: 6px; border: 0; border-radius: 6px; overflow: hidden; accent-color: #77dfb0; background: var(--raised); }
-.acceptance-progress progress::-webkit-progress-bar { background: var(--raised); border-radius: 6px; }
-.acceptance-progress progress::-webkit-progress-value { background: #77dfb0; border-radius: 6px; }
-.acceptance-progress progress::-moz-progress-bar { background: #77dfb0; border-radius: 6px; }
-.acceptance-legend { display: flex; flex-wrap: wrap; gap: 5px 13px; }
-.acceptance-count { font-size: 11px; gap: 4px; }
-.acceptance-checklist { display: grid; gap: 9px; list-style: none; padding: 0; margin: 0; }
-.acceptance-checklist > li { min-width: 0; }
-.acceptance-item {
-  border: 1px solid var(--line);
-  border-left: 3px solid var(--check-color);
-  border-radius: 8px;
-  background: color-mix(in srgb, var(--check-color) 5%, var(--panel));
-  overflow: hidden;
-}
-.acceptance-item-heading { display: flex; align-items: flex-start; gap: 10px; padding: 11px; cursor: pointer; list-style: none; }
-.acceptance-item-heading::-webkit-details-marker { display: none; }
-.acceptance-item-heading:focus-visible { outline: 2px solid var(--accent); outline-offset: -3px; border-radius: 6px; }
-.acceptance-item-heading::after { content: "+"; color: var(--muted); margin-left: auto; }
-.acceptance-item[open] > .acceptance-item-heading::after { content: "−"; }
-.acceptance-status-icon { flex-shrink: 0; font-size: 17px; line-height: 1.2; font-weight: 700; }
-.acceptance-item-heading > .acceptance-status-icon { color: var(--check-color); padding-top: 1px; width: 18px; text-align: center; }
-.acceptance-item-copy { flex: 1; min-width: 0; }
-.acceptance-item-description {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  line-clamp: 2;
-  overflow: hidden;
-  font-size: 12px;
-  line-height: 1.55;
-  overflow-wrap: anywhere;
-}
-.acceptance-item[open] .acceptance-item-description { display: block; -webkit-line-clamp: unset; line-clamp: unset; overflow: visible; }
-.acceptance-item-detail { padding: 0 12px 12px 39px; overflow-wrap: anywhere; }
-.acceptance-item-reason { margin: 0 0 8px; font-size: 12px; color: var(--muted); }
-.acceptance-item-detail > small { display: block; font-size: 10px; }
-.acceptance-item-detail > .output-link { margin-top: 8px; font-size: 11px; }
-.acceptance-budget-details { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--line); }
-.acceptance-budget-details > summary { cursor: pointer; font-size: 12px; color: var(--muted); }
 .budget-form {
   display: flex;
   gap: 6px;

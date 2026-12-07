@@ -13,7 +13,7 @@ def resolve(store, db, aid, work):
     for ref in work.get("input_refs", []):
         producer = store.get(db, "agent_work_packages", ref["work_package_id"], aid)
         if (ref["kind"] != "verified_result" or producer.get("contract_digest") != ref["contract_digest"]
-                or producer["state"] != "succeeded" or producer.get("superseded_contract") or not recorded_verdict(db, producer)):
+                or producer["state"] != "succeeded" or producer.get("superseded_contract") or not recorded_verdict(producer)):
             raise ServiceError("A required predecessor result has no matching verified receipt", 409, code="DEPENDENCY_WAIT")
         bindings.append(dict(**ref, session_id=producer["session_id"], run_id=producer["terminal_run_id"],
                              receipt=producer["acceptance_result"], outcome=producer["outcome"]))

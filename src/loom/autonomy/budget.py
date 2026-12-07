@@ -209,7 +209,7 @@ class BudgetLedger:
 
 
 class BudgetProvider:
-    """Wrap every physical provider request, including streaming and verification."""
+    """Wrap every physical provider request, including streaming."""
 
     def __init__(self, provider, ledger, binding, *, category="execution", output_tokens=None):
         output_tokens = output_tokens if output_tokens is not None else binding.get("output_tokens")
@@ -221,10 +221,6 @@ class BudgetProvider:
         # it must never silently become an API generation cap. Settle actual usage.
         self.output_tokens = getattr(provider, "max_completion_tokens", None) or output_tokens or getattr(provider, "context_window_tokens", None) or 32768
         self.model = provider.model
-        for name in ("verification_provider", "visual_verification_provider"):
-            child = getattr(provider, name, None)
-            if child is not None:
-                setattr(self, name, BudgetProvider(child, ledger, binding, category="acceptance", output_tokens=output_tokens))
 
     @property
     def wrapped_provider(self):

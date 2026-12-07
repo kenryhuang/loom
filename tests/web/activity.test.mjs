@@ -10,23 +10,6 @@ import {
   modelText,
 } from "../../src/loom/web/assets/activity/content.mjs";
 const tick = () => new Promise((resolve) => setTimeout(resolve, 10));
-test("acceptance feedback displays repair progress and groups replay by feedback identity", async () => {
-  const {presentAcceptance, acceptanceDescriptor, isAcceptanceRound} = await import("../../src/loom/web/assets/activity/acceptance.mjs");
-  const acceptance = {state: "needs_repair", attempts: 1, reason: "Source evidence missing",
-    contract: {requirements: [{id: "source", description: "Verify source"}]},
-    results: [{requirement_id: "source", status: "undetermined", reason: "Read source"}],
-    decision: {outcome: "repair", reason_code: "ACCEPTANCE_REPAIR_REQUIRED"},
-    feedback: {id: "feedback-1", state: "applied", repair_round: 1, repair_limit: 2}};
-  const row = presentAcceptance({data: {acceptance}});
-  assert.equal(row.title, "Repairing acceptance gaps");
-  assert.equal(row.state, "running");
-  const initial = {type: "acceptance.feedback.applied", run_id: "old", payload: {acceptance}};
-  const replay = {...initial, run_id: "new"};
-  assert.ok(isAcceptanceRound(initial));
-  assert.equal(acceptanceDescriptor(initial).key, acceptanceDescriptor(replay).key);
-  assert.equal(presentAcceptance({data: {acceptance: {...acceptance, state: "passed", feedback: {...acceptance.feedback, state: "resolved"}}}}).state, "completed");
-});
-
 test("context compaction exposes the effective cap and retained evidence", () => {
   const view = eventPresentation("context.compacted", {before_chars: 30000, after_chars: 10000,
     effective_limit_chars: 24000, task_limit_chars: 2400000, plugin_limit_chars: 24000,
@@ -212,66 +195,6 @@ test('browser evidence events hydrate through the normal authenticated artifact 
   assert.deepEqual(loaded, ['bundle']);
   assert.match(root.querySelector('.activity-title').textContent, /Browser screenshots saved/);
   assert.equal(root.querySelectorAll('.visual-frame').length, 1);
-  dom.window.close();
-});
-
-test("verification artifacts lazily load readable goals, criteria, answers and actual tool output", async () => {
-  const loaded = [];
-  const {dom, root, feed} = setup({loadArtifact: async digest => {loaded.push(digest); return evidenceArtifact();}});
-  feed.append(event(1, "artifact.created", {artifact: {kind: "business_assessment", sha256: "proof", relative_path: "artifacts/proof.json"}}));
-  assert.equal(loaded.length, 0);
-  assert.match(root.querySelector(".activity-title").textContent, /Verification evidence saved/);
-  feed.toggleAll();
-  await tick();
-  assert.deepEqual(loaded, ["proof"]);
-  const content = root.querySelector(".activity-content");
-  for (const text of ["Check planetary orbital speeds", "Compare orbital speeds", "src/data/planets.ts", "Orbital analysis", "node check-speeds.js", "Earth: 29.78 km/s", "Recorded output was truncated"])
-    assert.ok(content.textContent.includes(text), text);
-  assert.doesNotMatch(content.textContent, /internal-fingerprint|internal-digest|artifacts\/proof.json/);
-  assert.match(root.querySelector(".activity-subject").textContent, /1 checks · 3 evidence items/);
-  const descriptor = [...feed.groups.values()][0].records.values().next().value.descriptor;
-  assert.equal(descriptor.details.artifact.sha256, "proof");
-  assert.equal(descriptor.details.artifact_content.binding_before.candidate, "internal-fingerprint");
-  dom.window.close();
-});
-
-test("verification evidence dialogs use the same readable content and keep raw records optional", () => {
-  const {dom} = setup();
-  const view = renderVerificationArtifact(evidenceArtifact());
-  assert.match(view.textContent, /Check planetary orbital speeds/);
-  assert.match(view.textContent, /Earth: 29.78 km\/s/);
-  assert.equal(view.querySelector("details").open, false);
-  assert.doesNotMatch(view.textContent, /internal-fingerprint/);
-  assert.equal(renderVerificationArtifact({report: "Ordinary report"}), null);
-  const check = renderVerificationArtifact({contract: {requirements: [{description: "Tests pass"}]}, assessment: {results: [{status: "violated", reason: "Exit code 1"}]}, evidence: []});
-  assert.match(check.textContent, /Tests pass/);
-  assert.match(check.textContent, /Exit code 1/);
-  dom.window.close();
-});
-
-test("proposed acceptance plans show descriptions, scopes and checks instead of snapshot metadata", async () => {
-  const {dom, root, feed} = setup();
-  feed.append(event(1, "acceptance.definition.proposed", {
-    trace_id: "hidden-trace", at: "hidden-time", goal_digest: "hidden-digest",
-    acceptance: {reason: "Preparing plan", contract: {requirements: [{description: "Old criterion"}]}},
-    proposal: {requirements: [
-      {id: "planet-data-review", description: "Examine the default planetary orbital parameters <script>bad()</script>",
-        scope: ["src/data/planets.ts"], verifier: "semantic", check: {}},
-      {id: "tests", description: "Orbital regression tests pass", scope: ["tests/orbit.test.ts"], verifier: "command",
-        check: {input: {argv: ["npm", "test"]}}},
-    ], issues: ["Real-world source still needed"]},
-  }));
-  feed.toggleAll();
-  await tick();
-  const content = root.querySelector(".activity-content");
-  assert.match(root.querySelector(".activity-title").textContent, /Proposed success definition/);
-  assert.match(content.textContent, /Examine the default planetary orbital parameters/);
-  assert.match(content.textContent, /Scope: src\/data\/planets.ts/);
-  assert.match(content.textContent, /Review the result and supporting evidence/);
-  assert.match(content.textContent, /npm test/);
-  assert.match(content.textContent, /Real-world source still needed/);
-  assert.doesNotMatch(content.textContent, /Old criterion|hidden-trace|hidden-time|hidden-digest/);
-  assert.equal(content.querySelector("script"), null);
   dom.window.close();
 });
 

@@ -677,10 +677,6 @@ export class FeedView {
     const activity = this.presenters.present(descriptor, {
       workspace: this.snapshot?.task.workspace,
     });
-    if (activity.kind === "acceptance" && ["failed", "paused"].includes(activity.state) && !record.failureExpanded) {
-      if (this.detailMode !== false) record.node.open = true;
-      record.failureExpanded = true;
-    }
     const timedSources = (descriptor.sources || []).filter(source => source.timestamp && Number.isFinite(Date.parse(source.timestamp)));
     const timeSource = timedSources.find(source => /\.(started|requested)$/.test(source.type)) || timedSources[0];
     record.view.update({...activity, timestamp: timeSource?.timestamp});

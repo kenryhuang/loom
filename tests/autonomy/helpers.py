@@ -120,9 +120,6 @@ def solver_provider(state):
 
 
 class EvidenceSolver:
-    from tests.acceptance_fakes import FixtureVerifier
-
-    verification_provider = FixtureVerifier()
     model = "fixture-solver"
 
     def __init__(self, state):

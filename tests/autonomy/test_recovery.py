@@ -22,12 +22,12 @@ def dispatched(agent_service):
     return service, facade, aid, facade.snapshot(aid)["sessions"][0]["session_id"]
 
 
-def test_evidence_targets_never_authorize_tool_installation():
+def test_blocked_work_never_authorizes_tool_installation():
     from loom.tasks.recovery import assess
 
-    state = dict(task=dict(objective='Run lint and build'), run=dict(id='run'), acceptance=dict(
-        state='awaiting_evidence', issues=[dict(kind='method_issue', requirement_ids=['build'],
-            targets=[dict(kind='tool', value='npm run build'), dict(kind='tool', value='shell_execute')])]))
+    state = dict(task=dict(objective='Run lint and build'), run=dict(id='run'),
+                 plan=dict(items=[dict(id='step_1', status='blocked',
+                                       blocker=dict(code='TOOLS_UNAVAILABLE', tool_ids=['shell_execute']))]))
     report = assess(state)
     assert report['mode'] == 'manual'
     assert report['reset'] == []

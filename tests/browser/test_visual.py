@@ -1,4 +1,3 @@
-import asyncio
 import base64
 import hashlib
 import json
@@ -10,42 +9,12 @@ import zlib
 import pytest
 
 from loom.browser.scenarios import OBSERVATION_SCHEMA, SCENARIO_SCHEMA, validate_scenario
-from loom.core import ok, thaw_json
-from loom.llm import ImagePart, LlmMessage, LlmResponse, OpenAIProvider
+from loom.llm import ImagePart, LlmMessage, OpenAIProvider
 from loom.runtime.checkpoints import decode, encode, plain
 from loom.service.artifacts import ServiceArtifacts
 from loom.service.contracts import ServiceError
 from loom.tasks.assembly import TaskAssembly
-from loom.tasks.config import load_task_config
-from loom.tasks.request import TaskRequest, TaskRunOptions
-from loom.tasks.runner import run_generic_task
-from tests.tasks.test_acceptance import Judge as BaseJudge
-from tests.tasks.test_acceptance import Sink
-
-
-class Judge(BaseJudge):
-    """Fixture business oracle tied to the requested visible scene, separately from capture transport."""
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        self.transform = self.assess_scene
-
-    @staticmethod
-    def assess_scene(prompt, payload, value):
-        if not prompt.startswith('Assess only'):
-            return value
-        visual = [e['observation'] for e in payload['evidence'] if e.get('method', {}).get('verifier') == 'visual']
-        if not visual or all(o['result']['status'] == 'passed' for o in visual):
-            return value
-        observation = next(o for o in visual if o['result']['status'] != 'passed')
-        failed = observation['result']['status'] == 'failed'
-        value['verified_sources'] = []
-        for row in value['results']:
-            row['status'] = 'violated' if failed else 'undetermined'
-            row['reason'] = observation['result']['reason']
-        value['issues'] = [dict(kind='business_violation' if failed else 'evidence_unavailable',
-            requirement_ids=[r['requirement_id'] for r in value['results']], reason=observation['result']['reason'],
-            required_fact='Visible requested scene', suggested_action='Repair scene' if failed else 'Obtain visible evidence', targets=[])]
-        return value
+from loom.tasks.request import TaskRequest
 
 
 def png(width=128, height=128, noise=False, color=(255, 0, 0)):
@@ -66,34 +35,6 @@ def spec(root):
 def scene(**changes):
     return {"id": "test-scene", "preview": {"argv": [sys.executable, "-m", "http.server", "{port}", "--bind", "127.0.0.1"], "route": "/"},
             "ready_selector": "#ready", "captures": [{"id": "overview"}], **changes}
-
-
-def visual_result(status="passed", recapture=False):
-    return {"criterion_id": "appearance", "status": status, "reason": "Actual screenshot reviewed", "evidence_ids": ["overview"],
-            "findings": [], "missing_evidence": ["Need another frame"] if status == "blocked" else [], "recapture": recapture}
-
-
-def vision_provider(status="passed", recapture=False):
-    calls = []
-
-    async def http(url, request):
-        body = request["body"]
-        assert body["response_format"] == {"type": "json_object"}
-        assert body["reasoning_effort"] == "none"
-        parts = body["messages"][1]["content"]
-        assert parts[0]["type"] == "text"
-        assert parts[1]["image_url"]["url"].startswith("data:image/png;base64,")
-        raw = base64.b64decode(parts[1]["image_url"]["url"].split(",", 1)[1])
-        assert raw.startswith(b"\x89PNG")
-        calls.append(body)
-        verdict = status(len(calls)) if callable(status) else status
-        retake = recapture(len(calls)) if callable(recapture) else recapture
-        return {"ok": True, "json": {"choices": [{"message": {"content": json.dumps(visual_result(verdict, retake))}, "finish_reason": "stop"}],
-                                    "usage": {"prompt_tokens": 500, "completion_tokens": 50, "total_tokens": 550}}}
-
-    provider = OpenAIProvider(model="qwen3.8-omni-flash", api_key="test", http_client=http, input_modalities=("text", "image"),
-                             request_options={"modalities": ["text"], "reasoning_effort": "none", "response_format": {"type": "json_object"}})
-    return provider, calls
 
 
 def test_binary_artifact_upload_is_bounded_owned_and_integrity_checked(tmp_path):
@@ -132,16 +73,6 @@ def test_image_messages_checkpoint_without_binary_and_materialize_only_at_provid
         OpenAIProvider(model="text-only", api_key="test")._request_body([message], None, None, stream=False)
 
 
-def test_visual_model_config_is_host_metadata_and_requires_image_capability(tmp_path):
-    config = tmp_path / "config.yaml"
-    config.write_text('visual_verification_model: cloud/omni\nproviders:\n  cloud:\n    models:\n      omni:\n        input_modalities: [text, image]\n')
-    loaded = load_task_config(config).unwrap()
-    assert loaded.visual_verification_model == "cloud/omni"
-    assert loaded.models["cloud/omni"].input_modalities == ("text", "image")
-    config.write_text(config.read_text().replace('[text, image]', '[text]'))
-    assert not load_task_config(config).ok
-
-
 @pytest.mark.parametrize("change", [{"steps": [{"action": "evaluate", "value": "evil()"}]}, {"captures": [{}] * 5},
                                    {"assertions": [{"id": "count", "kind": "count", "selector": "div", "expected": "8"}]}])
 def test_invalid_browser_scenarios_are_rejected_before_execution(change):
@@ -177,38 +108,6 @@ def test_native_browser_contract_enforces_one_target_and_observe_needs_only_page
     Draft202012Validator(OBSERVATION_SCHEMA).validate({'page_id': 'already-open'})
 
 
-
-
-@pytest.mark.asyncio
-async def test_visual_description_uses_text_despite_configured_json_mode(tmp_path):
-    from types import SimpleNamespace
-
-    requests = []
-
-    async def http(url, request):
-        body = request['body']
-        assert 'response_format' not in body
-        assert body['modalities'] == ['text']
-        assert body['reasoning_effort'] == 'none'
-        assert body['messages'][1]['content'][1]['image_url']['url'].startswith('data:image/png;base64,')
-        requests.append(body)
-        return {'ok': True, 'json': {'choices': [{'message': {'content': 'A red scene is visible.'}, 'finish_reason': 'stop'}],
-                                    'usage': {'prompt_tokens': 100, 'completion_tokens': 10, 'total_tokens': 110}}}
-
-    provider = OpenAIProvider(model='qwen3.8-omni-flash', api_key='test', input_modalities=('text', 'image'), http_client=http,
-                             request_options={'response_format': {'type': 'json_object'}, 'modalities': ['text'], 'reasoning_effort': 'none'})
-    assembly = TaskAssembly(TaskRequest('Observe', workspace=tmp_path, task_spec=spec(tmp_path)), plan_mode='off')
-    assembly.configure_acceptance(Judge(), visual_provider=provider)
-    assembly._task_runtime = SimpleNamespace(run_id='run', loop_id='loop', trace_id='trace', trace_sink=Sink(), cancellation=None)
-    try:
-        image = ImagePart(assembly.publish_image(png()), 128, 128)
-        result = await assembly.describe_images((image,), {'url': 'http://localhost', 'dom_text': '', 'page_errors': []})
-        assert result == 'A red scene is visible.'
-        assert len(requests) == 1
-        assert provider.request_options['response_format']['type'] == 'json_object'
-        assert assembly._local_usage.total_tokens == 110
-    finally:
-        await assembly.close()
 
 
 @pytest.mark.asyncio
@@ -316,136 +215,9 @@ async def test_readiness_timeout_is_bounded_and_reported(tmp_path):
         await worker.close()
 
 
-@pytest.mark.parametrize("expected,status,calls", [(8, "passed", 1), (9, "needs_repair", 0)])
-def test_visual_gate_uses_real_browser_images_and_cannot_override_hard_failures(tmp_path, expected, status, calls):
-    pytest.importorskip("playwright")
-    (tmp_path / "index.html").write_text('<div id="ready">Eight planets</div>' + '<div class="planet">planet</div>' * 8)
-    criterion = {"id": "appearance", "description": f"{expected} planets rendered cleanly", "verifier": "visual", "scope": ["index.html"],
-                 "check": {"scenario": scene(assertions=[{"id": "count", "kind": "count", "selector": ".planet", "expected": expected}])}}
-    provider, seen = vision_provider()
-    sink = Sink()
-    result = asyncio.run(run_generic_task(TaskRequest(f"Render exactly {expected} planets", workspace=tmp_path,
-        task_spec={**spec(tmp_path), "acceptance": {"max_repairs": 0}}),
-        provider=Judge([criterion]), visual_provider=provider, options=TaskRunOptions(plan_mode="off", max_steps=1), trace_sink=sink)).unwrap()
-    acceptance = thaw_json(result.run_result.context.state.scratch["acceptance"])
-    assert acceptance["state"] == status, acceptance["reason"]
-    assert len(seen) == calls
-    assert acceptance["results"][0]["artifact"]["kind"] == "business_assessment"
-    assert any(e["type"] == "visual.capture.completed" for e in sink.events)
-    assert not any("data:image" in json.dumps(plain(e)) for e in sink.events)
-    assert (acceptance["state"] == "passed") == any(e["type"] == "acceptance.gate.passed" for e in sink.events)
-
-
-def test_visual_failure_with_deferred_command_judgment_enters_repair_and_recaptures(tmp_path):
-    from loom.llm import LlmToolCall
-
-    pytest.importorskip('playwright')
-    (tmp_path / 'index.html').write_text('<body style="background:red"><div id="ready">Wrong appearance</div></body>')
-    criteria = [
-        {'id': 'build', 'description': 'Project remains executable', 'verifier': 'command', 'scope': ['index.html'],
-         'check': {'tool_id': 'process_execute', 'input': {'argv': [sys.executable, '-c', 'print("Build OK")']}}},
-        {'id': 'appearance', 'description': 'The requested scene is rendered correctly', 'verifier': 'visual', 'scope': [],
-         'check': {'scenario': scene()}},
-    ]
-
-    class Repair(Judge):
-        def __init__(self):
-            super().__init__(criteria)
-            self.solver_calls = 0
-
-        async def chat(self, messages, tools=None, cancellation=None, **kwargs):
-            if messages[0].content.startswith(('Define the minimum', 'Independently review', 'Assess only', 'Inspect this bounded')):
-                return await super().chat(messages, tools, cancellation, **kwargs)
-            self.solver_calls += 1
-            if self.solver_calls == 2:
-                args = json.dumps({'path': 'index.html', 'content': '<body style="background:blue"><div id="ready">Correct appearance</div></body>'})
-                return ok(LlmResponse(tool_calls=(LlmToolCall('repair', 'write_file', args),)))
-            return ok(LlmResponse(tool_calls=(LlmToolCall(f'finish-{self.solver_calls}', 'finish', '{"report":"Scene fixed"}'),)))
-
-    provider, seen = vision_provider(status=lambda n: 'failed' if n == 1 else 'passed')
-    sink = Sink()
-    result = asyncio.run(run_generic_task(TaskRequest('Fix visible scene', workspace=tmp_path, task_spec=spec(tmp_path)),
-        provider=Repair(), visual_provider=provider, options=TaskRunOptions(plan_mode='off', max_steps=6), trace_sink=sink)).unwrap()
-    acceptance = thaw_json(result.run_result.context.state.scratch['acceptance'])
-    assert acceptance['state'] == 'passed', acceptance['reason']
-    assert len(seen) == 2
-    assert seen[0]['messages'][1]['content'][1] != seen[1]['messages'][1]['content'][1]
-    checks = [e['result']['status'] for e in sink.events if e['type'] == 'verification.completed' and e['result']['requirement_id'] == 'req-0']
-    assert checks == ['violated', 'satisfied']
-    assert 'Correct appearance' in (tmp_path / 'index.html').read_text()
-
-
-
-
-
-
-
-
-def test_visual_judgment_rejects_uncertainty_and_invalid_regions():
-    from loom.tasks.visual_acceptance import visual_protocol
-
-    _, validate = visual_protocol({"id": "appearance"}, [{"id": "overview"}])
-    value = visual_result()
-    value["findings"] = [{"evidence_id": "overview", "region": [.9, .9, .2, .2], "observation": "unclear", "certainty": "uncertain"}]
-    with pytest.raises(ValueError, match="region"):
-        validate(value)
-    value["findings"][0]["region"] = []
-    assert validate(value)["status"] == "blocked"
-
-
-@pytest.mark.asyncio
-async def test_optional_bad_overlay_does_not_retry_or_change_the_visual_verdict():
-    from loom.llm.structured import request_structured
-    from loom.tasks.visual_acceptance import visual_protocol
-
-    protocol, validate = visual_protocol({'id': 'appearance'}, [{'id': 'overview'}])
-    calls, events = [], []
-    raw = visual_result('failed')
-    raw['findings'] = [{'evidence_id': 'overview', 'region': [476, 452, 49, 50], 'observation': 'A demonstrated defect', 'certainty': 'observed'}]
-
-    async def send(*args):
-        calls.append(args)
-        return LlmResponse(json.dumps(raw))
-
-    async def event(kind, fields):
-        events.append((kind, fields))
-
-    result = await request_structured(protocol=protocol, payload={}, send=send, validate=validate, event=event)
-    assert len(calls) == 1
-    assert result.value['status'] == 'failed'
-    assert result.value['findings'][0]['region'] == []
-    assert result.value['findings'][0]['observation'] == 'A demonstrated defect'
-    changes = next(fields['changes'] for kind, fields in events if kind == 'normalized')
-    assert changes[0]['original'] == [476, 452, 49, 50]
-
-
-
-
-
-
-
-
-def test_unclear_visual_evidence_gets_only_one_recapture(tmp_path):
-    pytest.importorskip("playwright")
-    (tmp_path / "index.html").write_text('<div id="ready">Unclear scene</div>')
-    criterion = {"id": "appearance", "description": "Scene is correct", "verifier": "visual", "scope": ["index.html"],
-                 "check": {"scenario": scene()}}
-    provider, seen = vision_provider("blocked", recapture=True)
-    sink = Sink()
-    result = asyncio.run(run_generic_task(TaskRequest("Inspect scene", workspace=tmp_path,
-        task_spec={**spec(tmp_path), "acceptance": {"max_repairs": 0}}),
-        provider=Judge([criterion]), visual_provider=provider, options=TaskRunOptions(plan_mode="off", max_steps=2), trace_sink=sink)).unwrap()
-    acceptance = thaw_json(result.run_result.context.state.scratch["acceptance"])
-    assert acceptance["state"] == "awaiting_evidence"
-    assert "insufficient_visual_evidence" in acceptance["reason"]
-    assert len(seen) == 2
-    assert sum(e["type"] == "visual.capture.completed" for e in sink.events) == 2
-
-
-def test_capture_deadline_covers_cold_preview_start_and_visual_narration():
+def test_capture_deadline_covers_cold_preview_start_and_render():
     # A capture pays for: preview dev-server cold start + Chromium launch + render + assertions
-    # (worker RPC) plus the bounded visual narration (~30s). The tool deadline must cover both
-    # with margin, otherwise every acceptance screenshot is a race against the clock.
+    # (worker RPC). The tool deadline must cover the whole sequence with margin.
     from types import SimpleNamespace
 
     from loom.browser.tools import BrowserCollection
@@ -480,69 +252,3 @@ async def test_capture_worker_call_gets_extended_timeout_for_preview_cold_start(
     assert calls and calls[0] >= 120
 
 
-@pytest.mark.asyncio
-async def test_host_visual_acceptance_runs_after_all_plan_items_complete(tmp_path):
-    from types import SimpleNamespace
-
-    from loom.tasks.runner import make_task_context
-
-    pytest.importorskip('playwright')
-    (tmp_path / 'index.html').write_text('<div id="ready">Requested appearance</div>')
-    criterion = {'id': 'appearance', 'description': 'Requested scene rendered', 'verifier': 'visual',
-                 'scope': ['index.html'], 'check': {'scenario': scene()}}
-    assembly = TaskAssembly(TaskRequest('Render scene', workspace=tmp_path, task_spec=spec(tmp_path)), plan_mode='force')
-    vision, seen = vision_provider()
-    assembly.configure_acceptance(Judge([criterion]), visual_provider=vision)
-    context = make_task_context(assembly.request, assembly=assembly, plan_mode='force').unwrap()
-    plan = assembly.workflow.controller
-    plan.submit('Implement scene', ['Render scene']).unwrap()
-    item = plan.state.items[0]
-    plan.update('Implementation complete', [dict(id=item.id, content=item.content, status='completed')]).unwrap()
-    handlers = assembly.handlers()
-    runtime = SimpleNamespace(run_id='run', loop_id='loop', trace_id='trace', trace_sink=Sink(), cancellation=None)
-
-    async def call_tool(name, value, metadata=None):
-        return await handlers[name](value, {'metadata': metadata or {}})
-
-    runtime.call_tool = call_tool
-    await assembly.acceptance.prepare(context, runtime)
-    try:
-        # Model-supplied metadata cannot bypass the plan guard.
-        rejected = await call_tool('browser_capture', scene(), {'usage_role': 'verification'})
-        assert thaw_json(rejected.value.value)['code'] == 'PLAN_ACTIVE_ITEM_REQUIRED'
-        assert await assembly.acceptance.verify(context, runtime, 'Scene delivered'), assembly.acceptance.data['reason']
-        assert len(seen) == 1
-        assert any(e['type'] == 'visual.capture.completed' for e in runtime.trace_sink.events)
-        assert all(r['status'] == 'satisfied' for r in assembly.acceptance.data['results'])
-    finally:
-        await assembly.close()
-
-
-@pytest.mark.asyncio
-async def test_visual_capture_without_artifact_reports_gap_instead_of_keyerror(tmp_path):
-    from types import SimpleNamespace
-
-    from loom.core import Observation
-    from loom.tasks.runner import make_task_context
-    from loom.tasks.visual_acceptance import verify_visual
-
-    assembly = TaskAssembly(TaskRequest('Render scene', workspace=tmp_path, task_spec=spec(tmp_path)), plan_mode='off')
-    vision, seen = vision_provider()
-    assembly.configure_acceptance(Judge(), visual_provider=vision)
-    assembly.acceptance.goal(make_task_context(assembly.request, assembly=assembly, plan_mode='off').unwrap())
-    runtime = SimpleNamespace(run_id='run', loop_id='loop', trace_id='trace', trace_sink=Sink())
-
-    async def rejected(*args, **kwargs):
-        return ok(Observation('o', 'planning.guard', {'accepted': False, 'message': 'Capture was rejected'}, 'now'))
-
-    runtime.call_tool = rejected
-    assembly.acceptance.data['verification_sequence'] = 1
-    try:
-        row, _ = await verify_visual(assembly.acceptance, {'id': 'appearance', 'check': {'scenario': scene()}}, runtime)
-        assert row['status'] == 'blocked'
-        assert row['reason_code'] == 'VISUAL_EVIDENCE_UNAVAILABLE'
-        assert 'Capture was rejected' in row['reason']
-        assert row['gap']['targets'] == [{'kind': 'tool', 'value': 'browser_capture'}]
-        assert not seen
-    finally:
-        await assembly.close()

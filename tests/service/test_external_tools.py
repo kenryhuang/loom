@@ -7,7 +7,6 @@ from loom.core import ok
 from loom.llm.api import LlmResponse, LlmToolCall
 from loom.service.contracts import ServiceError
 from loom.service.controller import LoomService
-from tests.acceptance_fakes import FixtureVerifier
 from tests.external_tools.test_external_tools import cli_config
 from tests.service.test_api import api  # noqa: F401
 from tests.service.test_controller import command, wait_state
@@ -15,7 +14,6 @@ from tests.service.test_session_setup import Recommender, proposal
 
 
 class ExternalProvider:
-    verification_provider = FixtureVerifier()
     model = 'external-test'
 
     def __init__(self, state):

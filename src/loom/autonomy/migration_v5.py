@@ -45,15 +45,8 @@ def migrate(db):
         bind(work, goals.get(work["goal_id"], {}).get("acceptance_criteria", []))
         if "acceptance_result" not in work and work.get("terminal_run_id") and work.get("outcome"):
             sid, rid, cursor = work.get("session_id"), work["terminal_run_id"], work["outcome"]["event_cursor"]
-            gate = db.execute(
-                "SELECT body FROM events WHERE session_id=? AND seq<=? AND json_extract(body,'$.run_id')=? "
-                "AND json_extract(body,'$.type') IN ('acceptance.gate.passed','acceptance.gate.blocked') ORDER BY seq DESC LIMIT 1",
-                (sid, cursor, rid),
-            ).fetchone()
-            from loom.autonomy.acceptance import contract_key
-
-            work["acceptance_result"] = verdict(work, rid, sid, cursor, json.loads(gate[0]) if gate else None,
-                                                pinned=contract_key(work["acceptance_criteria"]))
+            work["acceptance_result"] = verdict(work, rid, sid, cursor,
+                                                passed=work["outcome"].get("acceptance") == "passed")
             work["acceptance_result"]["origin"] = "legacy_gate_migration"
         save("agent_work_packages", work)
 

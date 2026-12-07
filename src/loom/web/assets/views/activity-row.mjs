@@ -22,78 +22,9 @@ function renderSection(item, loadArtifact, detailMode) {
   const node = element("section", "activity-section");
   if (item.label) node.append(element("small", "activity-label", item.label));
   const value = item.value;
-  if (item.kind === "verification-source") {
-    const row = element("details", "verification-source");
-    row.dataset.key = `source:${value.id}`;
-    const target = value.paths?.join(", ") || value.description || "Recorded source";
-    const status = value.origin === "tool_receipt" ? value.ok === true ? "Succeeded" : value.ok === false ? "Failed" : "Result not recorded" : "Recorded evidence";
-    row.append(element("summary", "", `${value.tool || "Verification check"} · ${target} · ${status}`));
-    const content = element("div", "verification-source-content");
-    if (value.input) content.append(element("pre", "activity-code", preview(typeof value.input === "string" ? value.input : JSON.stringify(value.input, null, 2))));
-    const button = element("button", "quiet", "View recorded content");
-    button.type = "button";
-    button.disabled = !loadArtifact;
-    button.addEventListener("click", async () => {
-      button.disabled = true;
-      button.textContent = "Loading recorded content…";
-      try {
-        const saved = await loadArtifact(value.source_ref.sha256);
-        if (!saved?.row || saved.row.id !== value.id) throw new Error("Evidence source does not match its index");
-        let source = saved.row;
-        if (saved.tool_receipt && source.artifact?.sha256) {
-          const receipt = await loadArtifact(source.artifact.sha256);
-          source = source.artifact_format === "call" ? {...source, input: receipt.input, output: receipt.output} : {...source, output: receipt};
-        }
-        content.replaceChildren(renderVerificationArtifact({row: source}, loadArtifact, detailMode));
-        button.remove();
-      } catch (error) {
-        button.disabled = false;
-        button.textContent = "Retry recorded content";
-        content.textContent = `Could not load evidence: ${error.message}`;
-      }
-    });
-    row.append(button, content);
-    node.append(row);
-  } else if (item.kind === "visual-evidence") {
+  if (item.kind === "visual-evidence") {
     const view = renderVerificationArtifact(value, loadArtifact, detailMode);
     if (view) node.append(view);
-  } else if (item.kind === "acceptance-criterion") {
-    node.append(element("p", "", value.description || "No criterion description recorded"));
-    if (Array.isArray(value.scope) && value.scope.length)
-      node.append(element("p", "muted", `Scope: ${value.scope.join(", ")}`));
-    const methods = {semantic: "Review the result and supporting evidence", command: "Run a verification command",
-      artifact: "Check the deliverable", source: "Check source evidence", visual: "Inspect actual browser screenshots and assertions",
-      external: "External confirmation"};
-    if (value.verifier) node.append(element("p", "muted", `Verification: ${methods[value.verifier] || value.verifier}`));
-    const input = value.check?.input;
-    if (input?.command || Array.isArray(input?.argv))
-      node.append(element("pre", "", input.command || input.argv.join(" ")));
-    if (value.check?.path) node.append(element("p", "", `Deliverable: ${value.check.path}`));
-  } else if (item.kind === "acceptance-check") {
-    const row = element("details", "acceptance-check");
-    row.dataset.key = `requirement:${value.id}`;
-    row.open = ["violated", "undetermined", "not_evaluated"].includes(value.status);
-    row.append(element("summary", "", `${value.deferred ? 'pending review' : value.status || "pending"} · ${value.description || value.id}`));
-    if (value.reason) row.append(element("p", "", value.reason));
-    if (value.evidence_ids?.length)
-      row.append(element("p", "muted", `Evidence: ${value.evidence_ids.join(", ")}`));
-    if (value.artifact?.sha256 && loadArtifact) {
-      const button = element("button", "quiet", "View verification evidence");
-      button.type = "button";
-      const evidence = element("div", "verification-evidence");
-      button.addEventListener("click", async () => {
-        button.disabled = true;
-        try {
-          const content = await loadArtifact(value.artifact.sha256);
-          evidence.replaceChildren(renderVerificationArtifact(content, loadArtifact, detailMode) || element("pre", "activity-raw-content", JSON.stringify(content, null, 2)));
-        } catch (error) {
-          evidence.textContent = `Could not load evidence: ${error.message}`;
-          button.disabled = false;
-        }
-      });
-      row.append(button, evidence);
-    }
-    node.append(row);
   } else if (item.kind === "plan") {
     const list = element("ul", "activity-plan");
     for (const entry of Array.isArray(value) ? value : []) {

@@ -30,7 +30,7 @@ def test_provider_models_share_connection_but_keep_model_options(tmp_path):
 
     path = tmp_path / "config.yaml"
     path.write_text(yaml_text({
-        "default_model": "dashscope/large", "evaluation_model": "dashscope/small", "verification_model": "dashscope/large",
+        "default_model": "dashscope/large", "evaluation_model": "dashscope/small",
         "providers": {
             "dashscope": {"base_url": "https://example.test/v1", "api_key_env": "SHARED_KEY", "models": {
                 "large": { "temperature": 0, "context_window_tokens": 128000,

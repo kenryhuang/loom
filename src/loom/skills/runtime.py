@@ -189,8 +189,8 @@ class RuntimeSkills:
 
 
 def record_outcome(db, event):
-    """Called inside the event transaction; acceptance is a host event, not model prose."""
-    if event['type'] not in {'acceptance.gate.passed', 'acceptance.gate.blocked', 'run.failed', 'run.stopped'}:
+    """Called inside the event transaction; run outcomes are host events, not model prose."""
+    if event['type'] not in {'run.failed', 'run.stopped'}:
         return
     from loom.skills.contracts import digest
     selected = db.execute("SELECT DISTINCT version_id FROM skill_uses WHERE session_id=? AND run_id=? AND kind='selected'",
@@ -198,9 +198,6 @@ def record_outcome(db, event):
     for row in selected:
         body = dict(version_id=row[0], session_id=event['session_id'], run_id=event['run_id'], kind='outcome',
                     payload=dict(event_id=event['event_id'], seq=event['seq'], outcome=event['type'],
-                                 acceptance=event['payload'], attribution='whole_task_acceptance_not_skill_causality'))
+                                 detail=event['payload'], attribution='whole_task_outcome_not_skill_causality'))
         db.execute('INSERT OR IGNORE INTO skill_uses VALUES(?,?,?,?,?,?)',
                    ('use:' + digest(body), row[0], event['session_id'], event['run_id'], 'outcome', canonical(body)))
-        if event['type'] == 'acceptance.gate.blocked':
-            # A monitoring signal, not a causal conclusion. Stop automatic reuse pending source review.
-            db.execute("UPDATE skill_versions SET state='suspended',revision=revision+1 WHERE id=? AND state IN ('active','trial')", (row[0],))

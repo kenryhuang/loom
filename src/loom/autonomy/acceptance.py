@@ -1,7 +1,6 @@
 """Versioned acceptance identities. Text is presentation, never a foreign key."""
 
 import hashlib
-import json
 from copy import deepcopy
 
 from loom.service.contracts import ServiceError, canonical
@@ -112,36 +111,23 @@ def contract_key(items):
     return hashlib.sha256(canonical(sorted(refs(items), key=lambda r: (r["criterion_id"], r["criterion_revision"]))).encode()).hexdigest()
 
 
-def verdict(work, run_id, session_id, cursor, gate, *, pinned=None):
-    """Bind a real execution gate to the exact dispatched contract and run."""
+def verdict(work, run_id, session_id, cursor, passed, *, pinned=None):
+    """Record the terminated run as the work's result. Task completion is the
+    executor's finish call; there is no separate host verification pass."""
     items = work.get("acceptance_criteria", [])
-    expected = contract_key(items)
-    passed = bool(gate and gate["type"] == "acceptance.gate.passed" and pinned == expected)
-    verified = set((gate or {}).get('payload', gate or {}).get('verified_sources', []))
-    proven = [c for c in items if c['id'] in verified]
-    return dict(schema_version=1, status="passed" if passed else "unknown", contract_key=expected,
-                criteria=refs(proven), run_id=run_id, session_id=session_id, event_cursor=cursor,
-                gate_seq=gate.get("seq") if gate else None)
+    proven = items if passed else []
+    return dict(schema_version=2, status="passed" if passed else "unknown", contract_key=contract_key(items),
+                criteria=refs(proven), run_id=run_id, session_id=session_id, event_cursor=cursor, gate_seq=None)
 
 
-def recorded_verdict(db, work):
+def recorded_verdict(work):
     result = work.get("acceptance_result") or {}
-    if (work.get("state") != "succeeded" or work.get("superseded_contract") or result.get("status") != "passed"
-            or result.get("contract_key") != contract_key(work.get("acceptance_criteria", []))
-            or not {ref_key(r) for r in result.get("criteria", [])} <= {key(c) for c in work.get("acceptance_criteria", [])}
-            or result.get("run_id") != work.get("terminal_run_id") or result.get("session_id") != work.get("session_id")
-            or result.get("event_cursor") != work.get("outcome", {}).get("event_cursor")):
-        return False
-    row = db.execute(
-        "SELECT seq,body FROM events WHERE session_id=? AND seq<=? AND json_extract(body,'$.run_id')=? "
-        "AND json_extract(body,'$.type') IN ('acceptance.gate.passed','acceptance.gate.blocked') ORDER BY seq DESC LIMIT 1",
-        (result["session_id"], result["event_cursor"], result["run_id"]),
-    ).fetchone()
-    if not row or row[0] != result.get('gate_seq'):
-        return False
-    event = json.loads(row[1])
-    verified = set(event.get('payload', {}).get('verified_sources', []))
-    return event['type'] == 'acceptance.gate.passed' and all(r['criterion_id'] in verified for r in result['criteria'])
+    return bool(
+        work.get("state") == "succeeded" and not work.get("superseded_contract") and result.get("status") == "passed"
+        and result.get("contract_key") == contract_key(work.get("acceptance_criteria", []))
+        and {ref_key(r) for r in result.get("criteria", [])} <= {key(c) for c in work.get("acceptance_criteria", [])}
+        and result.get("run_id") == work.get("terminal_run_id") and result.get("session_id") == work.get("session_id")
+        and result.get("event_cursor") == work.get("outcome", {}).get("event_cursor"))
 
 
 def support(payload):

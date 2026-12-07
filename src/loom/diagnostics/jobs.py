@@ -119,7 +119,7 @@ class SessionDiagnosis:
             if not loaded.ok:
                 raise ServiceError("Cannot load model configuration for diagnosis", 422)
             model_config = loaded.value
-            config.update(default_model=model_config.default_model, verification_model=model_config.verification_model)
+            config.update(default_model=model_config.default_model)
             for name, model in model_config.models.items():
                 if model.api_key:
                     secrets.append(model.api_key)

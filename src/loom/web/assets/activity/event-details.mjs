@@ -40,21 +40,6 @@ export function eventPresentation(kind, data) {
         retained_exchanges: data.retained_exchanges, excerpted_messages: data.excerpted_messages,
         archive: data.artifact?.sha256})};
   }
-  if (kind?.startsWith("acceptance.definition.") || ["acceptance.contract.frozen", "acceptance.methods.revised"].includes(kind)) {
-    const definition = kind === "acceptance.definition.proposed" ? data.proposal : data.acceptance?.contract;
-    const titles = {proposed: "Proposed success definition", frozen: "Success definition frozen", revised: "Verification methods revised",
-      rejected: "Success proposal rejected", repairing: "Correcting success definition"};
-    const requirements = definition?.requirements || [];
-    return {title: titles[kind.split(".").at(-1)], subject: `${requirements.length} business requirements`,
-      sections: [...requirements.map(c => ({label: "Requirement", kind: "acceptance-criterion", value: c})),
-        ...meaningfulFields({issues: definition?.issues || data.acceptance?.issues, reason: data.acceptance?.reason, error: data.validation_error})]};
-  }
-  if (kind === "workspace.probed") {
-    const profile = data.profile || {};
-    return {title: "Workspace inspected", subject: `${profile.files?.length || 0} discovered entries`,
-      sections: meaningfulFields({workspace: profile.workspace, limitations: profile.limitations,
-        configuration: profile.configuration, files: profile.files})};
-  }
   if (kind?.startsWith('workflow.lane.')) {
     return {title: kind.replaceAll('.', ' '), subject: data.objective || data.node_id || '',
       sections: meaningfulFields({node: data.node_id, lane: data.lane_id, context: data.context_session_id, reason: data.reason, result: data.result})};
@@ -68,22 +53,10 @@ export function eventPresentation(kind, data) {
   }
   if (kind === "artifact.created") {
     const artifact = data.artifact || {};
-    if (artifact.kind === "verification_source_directory") {
-      const value = data.artifact_content;
-      return {title: "Acceptance evidence indexed", subject: value ? `${value.sources?.length || 0} sources available for review` : "Expand to view files, tools and recorded results",
-        sections: value ? verificationArtifactSections(value) || meaningfulFields(value) :
-          [{label: "", value: "Immutable evidence snapshots support review and checkpoint recovery. Content loads when expanded."}]};
-    }
     if (artifact.kind === "visual_evidence") {
       const value = data.artifact_content;
       return {title: "Browser screenshots saved", subject: value ? `${value.frames?.length || 0} frames · ${value.url || ''}` : "Expand to view actual captures",
         sections: value ? [{label: '', kind: 'visual-evidence', value}] : [{label: '', value: 'Browser evidence loads when expanded.'}]};
-    }
-    if (["business_assessment", "evidence_observation", "targeted_evidence"].includes(artifact.kind)) {
-      const value = data.artifact_content;
-      return {title: artifact.kind === "business_assessment" ? "Verification evidence saved" : "Verification check saved",
-        subject: value ? `${value.assessment?.results?.length || 0} checks · ${value.evidence?.length || 0} evidence items` : "Expand to view checks and supporting evidence",
-        sections: value ? verificationArtifactSections(value) || meaningfulFields(value) : [{label: "", value: "Verification content loads when expanded."}]};
     }
     return {title: "Artifact saved", subject: artifact.kind || "",
       sections: meaningfulFields({path: artifact.relative_path || artifact.local_path, kind: artifact.kind, byte_size: artifact.byte_size})};
@@ -92,14 +65,8 @@ export function eventPresentation(kind, data) {
 }
 
 export function verificationArtifactSections(value) {
-  if (value && Array.isArray(value.sources) && (value.sources.length > 0 || value.version === 3) && value.sources.every(row => row?.source_ref)) {
-    return [{label: "", value: "Evidence indexed for acceptance review. Indexing does not mean every source has been reviewed or that acceptance has passed. View recorded content without rerunning tools."},
-      ...value.sources.map(row => ({label: "", kind: "verification-source", value: row}))];
-  }
   if (value?.row) return evidenceSections([value.row]);
-  if (!value?.assessment || !Array.isArray(value.evidence)) return null;
-  return [...(value.contract?.requirements || []).map(r => ({label: "Requirement", kind: "acceptance-criterion", value: r})),
-    ...meaningfulFields({assessment: value.assessment}), ...evidenceSections(value.evidence)];
+  return null;
 }
 
 function evidenceSections(evidenceRows) {

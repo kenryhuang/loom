@@ -267,8 +267,6 @@ class LoomService:
                         if key in old:
                             state["run"][key] = old[key]
                 state['run']['restart_from_scratch'] = restarting
-                if old and not restarting and old.get('acceptance_budget_request'):
-                    state['run']['acceptance_budget_request'] = old['acceptance_budget_request']
             if not state["run"].get("task_episode_id"):
                 state["run"]["task_episode_id"] = state.pop('restart_episode_id', None) or (old.get("task_episode_id") if old and old["state"] != "completed"
                                                    and not state["run"].get("reset_planning") else None) or new_id("episode")
@@ -362,15 +360,6 @@ class LoomService:
             prefix = f"{event['llm_call_id']}:"
             for field in ("streams", "stream_origins", "stream_offsets"):
                 run[field] = {k: v for k, v in run.get(field, {}).items() if not k.startswith(prefix)}
-        if event.get("acceptance") is not None:
-            state["acceptance"] = event["acceptance"]
-            state["acceptance_run_id"] = run["id"]
-        if event["type"] == "workspace.probed":
-            state["workspace_profile"] = event.get("profile")
-        if event["type"] == "verification.started":
-            state["acceptance_current_check"] = event.get("description")
-        elif event["type"] in {"verification.completed", "acceptance.gate.passed", "acceptance.gate.blocked"}:
-            state["acceptance_current_check"] = None
         if event["type"].startswith(("plan.", "workflow.")):
             state["plan_run_id"] = run["id"]
             state["task"]["plan_revision"] += 1

@@ -29,7 +29,6 @@ def specification(root, directory, workspace=None):
         "workflow": {"plugin": "dynamic"},
         "tools": {"collections": ["session_diagnostics", "task_control"], "budget": {"max_tools": 16, "max_tool_schema_tokens": 12000}},
         "outputs": [{"kind": "report", "format": "markdown"}],
-        "acceptance": {"context_window_percent": 60, "max_repairs": 1},
     }
 
 

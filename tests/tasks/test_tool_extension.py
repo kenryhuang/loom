@@ -16,7 +16,7 @@ def spec(root):
         "tools": {"collections": ["filesystem", "task_control"]}})
 
 
-def test_extension_preserves_workflow_evidence_and_acceptance_without_replaying_tools(tmp_path):
+def test_extension_preserves_workflow_evidence_and_journal_without_replaying_tools(tmp_path):
     original = spec(tmp_path)
     extended = deepcopy(original)
     extended["tools"]["collections"].append("shell")
@@ -24,14 +24,13 @@ def test_extension_preserves_workflow_evidence_and_acceptance_without_replaying_
     new = TaskAssembly(TaskRequest("Read then validate", task_spec=extended))
     try:
         snapshot = old.snapshot()
-        snapshot["acceptance_calls"] = [{"id": "tool:original-run:read", "tool_id": "read_file"}]
+        snapshot["call_journal"] = [{"id": "tool:original-run:read", "tool_id": "read_file"}]
         snapshot["evidence"] = ["existing-evidence"]
-        snapshot["acceptance"].update(model_calls=2, candidate="Retained candidate")
         new.restore(snapshot, tool_extension=extension(original, extended))
         restored = new.snapshot()
         old.restore(snapshot)
         baseline = old.snapshot()
-        for key in ("context", "acceptance_calls", "evidence", "acceptance"):
+        for key in ("context", "call_journal", "evidence"):
             assert restored[key] == baseline[key]
         # The workflow retains its plan and progress, while refreshing visible tool refs.
         for key, value in baseline['workflow']['state'].items():
@@ -62,7 +61,7 @@ def test_tool_extension_cannot_change_existing_contract_or_permissions(tmp_path,
         extension(before, after)
 
 
-def test_visibility_budget_keeps_work_and_acceptance_required_tools(tmp_path):
+def test_visibility_budget_keeps_contract_required_tools(tmp_path):
     config = spec(tmp_path)
     config['workflow']['mode'] = 'off'
     config["tools"].update(collections=["filesystem", "shell", "task_control"],
@@ -71,25 +70,9 @@ def test_visibility_budget_keeps_work_and_acceptance_required_tools(tmp_path):
                           metadata={"autonomy": {"required_tools": ["shell_execute"], "intent": intent_record(TaskRequest("Read and validate"))}})
     assembly = TaskAssembly(request)
     try:
-        assembly.acceptance.data["plan"] = {"methods": [{"verifier": "tool_call", "check": {"tool_id": "read_file"}}]}
         context = make_task_context(request, assembly=assembly).unwrap()
         visible = {ref.id for ref in assembly.resolve_tools(context)}
-        assert {"finish", "shell_execute", "read_file"} <= visible
+        assert {"finish", "shell_execute"} <= visible
         assert not {"write_file", "edit_file", "process_execute"} & visible
-    finally:
-        asyncio.run(assembly.close())
-
-
-def test_new_capability_block_replaces_stale_completion_decision(tmp_path):
-    from loom.tasks.success_contract import DefinitionError
-
-    assembly = TaskAssembly(TaskRequest('Validate', task_spec=spec(tmp_path)))
-    try:
-        assembly.acceptance.data.update(decision={'reason_code': 'ACCEPTANCE_REPAIR_REQUIRED'}, plan={
-            'methods': [{'id': 'check', 'description': 'Execute validation', 'verifier': 'semantic',
-                          'required_tools': ['shell_execute']}]})
-        with pytest.raises(DefinitionError):
-            assembly.acceptance.require_capabilities(assembly.acceptance.data['plan']['methods'])
-        assert assembly.acceptance.data['contract'] is None
     finally:
         asyncio.run(assembly.close())

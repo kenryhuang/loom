@@ -1,4 +1,3 @@
-import { isAcceptanceRound, acceptanceDescriptor } from "./activity/acceptance.mjs";
 import { codePoints, streamKey } from "./state.mjs";
 
 /** Rendering descriptors are data; register new event types without changing the feed. */
@@ -90,21 +89,10 @@ export function builtinRenderers() {
       event => ({key: "run-status", kind: "run-status", status: event.payload.state === "failed" ? "failed" : "paused",
         details: event.payload}))
     .register("internal-tool-evidence", event => event.type === "artifact.created" &&
-      event.payload.artifact?.kind === "acceptance_tool_evidence", () => ({hidden: true}))
-    .register("verification-internal-artifact", event => event.type === "artifact.created" && [
-      "verification_work_input", "verification_work_output", "verification_work_plan", "verification_chunk",
-      "verification_batch_view", "verification_source", "verification_source_inventory", "verification_evidence_selection", "verification_superseded_goal_view",
-    ].includes(event.payload.artifact?.kind), () => ({hidden: true}))
-    .register("verification-source-directory", event => event.type === "artifact.created" &&
-      event.payload.artifact?.kind === "verification_source_directory", event => ({
-        key: `verification-sources:${event.run_id}`, aggregate: true, kind: "artifact",
-        summary: "Acceptance evidence indexed", artifact: event.payload.artifact, details: event.payload,
-      }))
-    .register("acceptance-round", isAcceptanceRound, acceptanceDescriptor)
-    .register("verification-artifact", event => event.type === "artifact.created" &&
-      ["business_assessment", "evidence_observation", "targeted_evidence", "visual_evidence"].includes(event.payload.artifact?.kind), event => ({
-        key: event.payload.artifact.kind === "business_assessment" ? `verification-evidence:${event.run_id}` : `event:${event.seq}`,
-        aggregate: event.payload.artifact.kind === "business_assessment", kind: "artifact", summary: "Verification evidence saved",
+      event.payload.artifact?.kind === "tool_call_evidence", () => ({hidden: true}))
+    .register("visual-evidence-artifact", event => event.type === "artifact.created" &&
+      event.payload.artifact?.kind === "visual_evidence", event => ({
+        key: `event:${event.seq}`, kind: "artifact", summary: "Browser captures saved",
         artifact: event.payload.artifact, details: event.payload,
       }))
     .register(

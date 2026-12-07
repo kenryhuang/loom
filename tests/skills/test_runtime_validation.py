@@ -56,7 +56,7 @@ def test_runtime_explicit_trial_guards_usage_and_revocation(tmp_path):
         assert third.metadata['retrieved_skills']['selected']
         with base.transaction() as db:
             state = base._load(db, sid)
-            base.append(db, state, 'acceptance.gate.passed', dict(check_refs=['real-check']))
+            base.append(db, state, 'run.stopped', dict(reason='fixture stop'))
             assert db.execute("SELECT COUNT(*) FROM skill_uses WHERE kind='outcome'").fetchone()[0] == 1
         current = store.version(version['id'])
         store.transition(version['id'], 'suspended', current['revision'])

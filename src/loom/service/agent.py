@@ -12,13 +12,6 @@ from loom.tasks.request import TaskRequest
 from loom.tasks.runner import _create_provider, make_task_context, make_task_loop
 
 
-def success_metadata(state, *, fresh_turn):
-    """Controller ownership and a freshly saved description do not confer user authority."""
-    origin = state.get('task_origin') or {}
-    retained = (state.get('acceptance') or {}).get('intent') if not fresh_turn else None
-    return dict(success_intent=retained or origin.get('intent'), objective_origin=origin.get('producer'))
-
-
 async def execute(state, bridge, config_path, provider_factory, plugin_registry_factory=None):
     # Consume the initial input before assembling capabilities and workflow.
     # A completed run's follow-up is a new goal, not more text on its old goal.
@@ -46,8 +39,7 @@ async def execute(state, bridge, config_path, provider_factory, plugin_registry_
         task["objective"],
         workspace=task["workspace"],
         task_spec=task.get("task_spec"),
-        metadata={**success_metadata(state, fresh_turn=fresh_turn),
-                  "knowledge_base_ids": task.get("knowledge_base_ids", []), "knowledge_directory": state.get("knowledge_directory"),
+        metadata={"knowledge_base_ids": task.get("knowledge_base_ids", []), "knowledge_directory": state.get("knowledge_directory"),
                   "knowledge_config_path": config_path, "external_tool_bindings": task.get("external_tool_bindings", []),
                   "external_tools_directory": state.get("external_tools_directory"),
                   "memory_database": state.get("memory_database"), "autonomy": state.get('autonomy'),
@@ -69,24 +61,7 @@ async def execute(state, bridge, config_path, provider_factory, plugin_registry_
 
 
 async def _execute_assembled(state, bridge, provider, request, assembly):
-    verification_provider = visual_provider = None
-    path = request.metadata.get("knowledge_config_path")
-    if path:
-        config = load_task_config(path).unwrap()
-        if config.verification_model:
-            verification_provider = _create_provider(config, model_name=config.verification_model).unwrap()
-        if config.visual_verification_model:
-            visual_provider = _create_provider(config, model_name=config.visual_verification_model).unwrap()
-    if state.get('autonomy'):
-        from loom.autonomy.budget import BudgetLedger, BudgetProvider
-
-        ledger = BudgetLedger(state['memory_database'])
-        if verification_provider:
-            verification_provider = BudgetProvider(verification_provider, ledger, {**state['autonomy'], 'run_id': state['run']['id']}, category='acceptance')
-        if visual_provider:
-            visual_provider = BudgetProvider(visual_provider, ledger, {**state['autonomy'], 'run_id': state['run']['id']}, category='acceptance')
-    assembly.configure_acceptance(provider, limits=state["task"]["limits"], verification_provider=verification_provider, visual_provider=visual_provider)
-    assembly.acceptance_resume_request = state['run'].get('acceptance_budget_request')
+    assembly.configure(provider, limits=state["task"]["limits"])
     planning = assembly.workflow
     initial = make_task_context(request, planning=planning, assembly=assembly).unwrap()
     previous = decode(state["context"]) if state.get("context") else None

@@ -19,7 +19,6 @@ from textual.widgets import Button, Footer, Input, Label, ListItem, ListView, St
 from loom.client.budgets import parse_token_budget
 from loom.client.projection import SessionProjection
 from loom.service.contracts import LIMITS, ServiceError
-from loom.tui.acceptance import AcceptancePanel
 from loom.tui.compact import CompactEventFeedWidget, CompactEventItem
 from loom.tui.tui_app import COLORS, EventFeedWidget, LoomTuiApp, LoopHeader, StatusBar
 from loom.tui.tui_collector import TuiEvent
@@ -73,7 +72,6 @@ class SessionTuiApp(LoomTuiApp):
                 yield Static("", id="question")
                 yield Static("", id="budget")
                 yield Static("", id="plan")
-                yield AcceptancePanel(id="acceptance")
                 yield CompactEventFeedWidget(id="event_feed")
                 yield Static("", id="notice")
                 yield Input(placeholder="Add guidance or answer the pending question", id="message")
@@ -270,7 +268,6 @@ class SessionTuiApp(LoomTuiApp):
 
     def _refresh_state(self):
         state = self.projection.snapshot
-        self.query_one(AcceptancePanel).restore(state)
         task = state["task"]
         run = state.get("run") or {}
         group = self.query_one(CompactEventFeedWidget).process_groups.get(run.get("id", ""))

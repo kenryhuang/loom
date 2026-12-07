@@ -177,35 +177,6 @@ def test_revision_retains_old_contract_and_publishes_new_one_atomically(unified)
     assert len(snapshot["stages"]) == 1
 
 
-@pytest.mark.parametrize('gate', ['unverified', 'human', 'required_revision', 'requested_goals', 'unfinished'])
-def test_execution_repair_reconciliation_preserves_unresolved_requests(unified, monkeypatch, gate):
-    _, facade, aid, _ = unified
-    facade.supervisor.scheduler.advance(aid, manual=True)
-    with facade.store.sessions.transaction() as db:
-        agent = facade.store.get(db, 'agents', aid)
-        state = facade.store.rows(db, 'agent_objective_planning', aid)[0]
-        stage = facade.store.get(db, 'agent_stages', state['stage_id'], aid)
-        state.update(revision_requested=True, state='waiting')
-        state['answers'].append(dict(type='execution_gap', producer='host'))
-        if gate == 'human':
-            state['answers'].append(dict(type='replan', producer='human', text='Change the scope'))
-        if gate in {'required_revision', 'requested_goals'}:
-            state[gate] = {'acceptance': ['New requirement']}
-        for goal in facade.store.rows(db, 'agent_goals', aid):
-            goal['state'] = 'completed'
-            facade.store.put(db, 'agent_goals', goal)
-        for work in facade.store.rows(db, 'agent_work_packages', aid):
-            work['state'] = 'pending' if gate == 'unfinished' else 'succeeded'
-            facade.store.put(db, 'agent_work_packages', work)
-        if gate != 'unverified':
-            monkeypatch.setattr('loom.autonomy.acceptance.recorded_verdict', lambda *_: True)
-        facade.supervisor.unified.reconcile_execution_repair(db, agent, state, stage)
-        assert state['revision_requested']
-        assert state['state'] == 'waiting'
-
-
-
-
 def test_migration_retires_only_unstarted_contracts_and_is_replayable(agent_service):
     service, facade, aid, _ = agent_service
     from loom.autonomy.plan_commands import migrate
@@ -823,11 +794,6 @@ def test_plan_planner_bounds_corrections_before_escalation(unified, monkeypatch)
 @pytest.mark.parametrize('has_intent', [True, False])
 @pytest.mark.parametrize('command_kind', ['revise_task', 'restart_task'])
 def test_taken_over_session_allows_manual_revise(unified, has_intent, command_kind):
-    import asyncio
-
-    from loom.tasks.assembly import TaskAssembly
-    from loom.tasks.request import TaskRequest
-
     service, facade, aid, _ = unified
     facade.supervisor.scheduler.advance(aid, manual=True)
     facade.supervisor.scheduler.advance(aid, manual=True)
@@ -857,13 +823,6 @@ def test_taken_over_session_allows_manual_revise(unified, has_intent, command_ki
         link = db.execute('SELECT work_package_id,taken_over FROM agent_sessions WHERE session_id=?', (sid,)).fetchone()
         assert link['work_package_id'] is None and link['taken_over'] == 1
         assert facade.store.get(db, 'agent_work_packages', work['id']) == work
-    request = TaskRequest(state['task']['objective'], workspace=state['task']['workspace'],
-                          task_spec=state['task']['task_spec'], metadata={'autonomy': state.get('autonomy')})
-    assembly = TaskAssembly(request)
-    try:
-        assert assembly.acceptance.intent['sources'] == [dict(id='user:objective', text='Human revised objective', kind='objective')]
-    finally:
-        asyncio.run(assembly.close())
 
 
 @pytest.mark.parametrize('operation', ['resume', 'restart_task', 'revise_task', 'save_same_description'])
@@ -883,16 +842,11 @@ def test_takeover_without_redefinition_keeps_original_intent(unified, operation)
     service.submit(sid, dict(command_id='keep-original', type=operation, payload=payload))
     assert service.snapshot(sid)['autonomy'] == original
     assert not any(e['type'] == 'task.authority.revised' for e in service.events(sid))
-    from loom.service.agent import success_metadata
-    from loom.tasks.request import TaskRequest
-    from loom.tasks.success_contract import intent_record
-
     state = service.store.snapshot(sid)
     assert state['task_origin']['intent'] == work['intent']
     # Even after controller ownership is removed, task provenance survives a fresh run.
     state.pop('autonomy')
-    request = TaskRequest(state['task']['objective'], metadata=success_metadata(state, fresh_turn=True))
-    assert intent_record(request) == work['intent']
+    assert service.store.snapshot(sid)['task_origin']['intent'] == work['intent']
 
 
 @pytest.mark.parametrize("mistake", ["nested", "conflicting", "invalid_dependency"])

@@ -70,8 +70,6 @@ class TaskRunnerConfig:
     run: RunDefaults = field(default_factory=RunDefaults)
     models: Mapping[str, ModelConfig] = field(default_factory=dict)
     evaluation_model: str | None = None
-    verification_model: str | None = None
-    visual_verification_model: str | None = None
     model_aliases: Mapping[str, str] = field(default_factory=dict)
     evaluation_request_options: Mapping[str, Any] = field(default_factory=dict)
 
@@ -245,7 +243,7 @@ def _canonical_provider_document(document: dict[str, Any]) -> dict[str, Any]:
                             raise ValueError(f"Ambiguous legacy model alias {alias}; use provider/model")
                         aliases[alias] = target
         group["models"] = children
-    for key in ("default_model", "evaluation_model", "verification_model", "visual_verification_model"):
+    for key in ("default_model", "evaluation_model"):
         if isinstance(result.get(key), str):
             result[key] = aliases.get(result[key], result[key])
     if isinstance(result.get("meta_harness"), dict):
@@ -343,16 +341,9 @@ def _parse_task_config(payload: Mapping[str, Any], path: Path) -> Result:
         evaluation_options = normalize_request_options(payload.get("evaluation_request_options", {}))
     except (TypeError, ValueError) as exc:
         return err(make_loom_error("VALIDATION_FAILED", f"evaluation_request_options: {exc}", retryable=False))
-    verification_model = payload.get("verification_model")
-    if verification_model is not None and (not isinstance(verification_model, str) or verification_model not in models):
-        return err(make_loom_error("VALIDATION_FAILED", "verification_model must name a configured model", retryable=False))
-    visual_model = payload.get("visual_verification_model")
-    if visual_model is not None and (not isinstance(visual_model, str) or visual_model not in models or "image" not in models[visual_model].input_modalities):
-        return err(make_loom_error("VALIDATION_FAILED", "visual_verification_model must name a configured image-capable model", retryable=False))
     return ok(TaskRunnerConfig(default_model=default_model, run=run.value, models=models,
-                               visual_verification_model=visual_model,
                                evaluation_request_options=evaluation_options,
-                               evaluation_model=evaluation_model, verification_model=verification_model, model_aliases=aliases))
+                               evaluation_model=evaluation_model, model_aliases=aliases))
 
 
 def _parse_run_defaults(payload: Any, path: Path) -> Result:

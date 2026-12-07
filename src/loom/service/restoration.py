@@ -43,7 +43,7 @@ def prepare_restore(state, checkpoint, *, restarting=False):
     plugins = thaw_json((context.state.scratch or {}).get("execution_plugins", {}))
     manifest = {
         "schema_version": 1, "source_run_id": old["id"], "source_checkpoint": old.get("checkpoint"),
-        "task_episode_id": old.get("task_episode_id"), "goal_digest": (plugins.get("acceptance") or {}).get("goal_digest"),
+        "task_episode_id": old.get("task_episode_id"),
         "plugin_config_digest": plugins.get("config_digest"), "plugin_state_digest": digest(plugins),
         "context_digest": digest(encode(context)), "autonomy": state.get("autonomy"),
         "counters": old.get("counters"), "active_seconds": old.get("active_seconds", 0), "steps": old.get("steps", 0),

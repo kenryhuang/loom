@@ -4,7 +4,6 @@ from pathlib import Path
 from loom.core import ok
 from loom.llm import LlmResponse
 from loom.llm.api import LlmToolCall, TokenUsage
-from tests.acceptance_fakes import FixtureVerifier
 
 
 def report(ref):
@@ -30,7 +29,6 @@ def report(ref):
 
 class Provider:
     model = "diagnosis-fixture"
-    verification_provider = FixtureVerifier()
 
     def __init__(self, state):
         resources = state["task"]["task_spec"]["session_environment"]["resources"]

@@ -10,8 +10,8 @@ from loom.core import thaw_json
 from loom.external_tools.store import ExternalToolStore, normalize
 from loom.external_tools.transport import call_cli, call_mcp, environment, with_control
 from loom.service.contracts import ServiceError
+from loom.tasks.assembly import TaskAssembly
 from loom.tasks.request import TaskRequest
-from tests.acceptance_fakes import prepared_assembly as TaskAssembly
 
 pytest.importorskip("jsonschema")
 

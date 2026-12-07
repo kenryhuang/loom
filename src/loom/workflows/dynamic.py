@@ -33,15 +33,13 @@ class DynamicWorkflowPolicy:
         self._runtime = None
         self._context = None
         self._active = None
-        self._feedback_applications = {}
         if config.get("nodes"):
             self.controller.nodes = self.controller.validate(config["nodes"])
             if any(node["status"] != "pending" for node in self.controller.nodes):
                 raise ValueError("Initial workflow nodes must start pending")
 
     def snapshot(self):
-        return {"schema_version": 1, "workflow": self.controller.snapshot(), "active": self._active,
-                "feedback_applications": dict(self._feedback_applications)}
+        return {"schema_version": 1, "workflow": self.controller.snapshot(), "active": self._active}
 
     def restore(self, state):
         try:
@@ -49,7 +47,6 @@ class DynamicWorkflowPolicy:
                 raise ValueError("Incompatible workflow checkpoint")
             self.controller.restore(state["workflow"])
             self._active = state["active"]
-            self._feedback_applications = dict(state.get("feedback_applications", {}))
             if self._active is not None and self._active not in {node["id"] for node in self.controller.nodes}:
                 raise ValueError("Invalid active workflow node")
             return ok(None)
@@ -89,9 +86,9 @@ class DynamicWorkflowPolicy:
         node = next((node for node in self.controller.nodes if node["id"] == self._active), None)
         has_finish = any(ref.id == "finish" for ref in refs)
         if node and "allowed_tools" in node["executor_config"]:
-            # Completion is a workflow control, like revising acceptance; a
-            # restriction on work tools must not strand the final node.
-            controls = {"revise_verification_methods", "request_success_revision", "finish"}
+            # Completion is a workflow control; a restriction on work tools must
+            # not strand the final node.
+            controls = {"finish"}
             if any(ref.id == "record_context_notes" for ref in refs):
                 controls.update({"record_context_notes", "read_artifact"})
             refs = tuple(ref for ref in refs if ref.id in node["executor_config"]["allowed_tools"] or ref.id in controls)
@@ -111,43 +108,6 @@ class DynamicWorkflowPolicy:
 
     def unfinished(self):
         return any(node["status"] not in TERMINAL for node in self.controller.nodes)
-
-    def apply_task_feedback(self, feedback):
-        from loom.tasks.acceptance_feedback import feedback_objective
-
-        identifier = feedback["id"]
-        if identifier in self._feedback_applications:
-            return self._feedback_applications[identifier]
-        active = next((n for n in self.controller.nodes if n["id"] == self._active and n["status"] == "running"), None)
-        if active and active["executor_kind"] == "llm" and "allowed_tools" in active["executor_config"]:
-            allowed = set(active["executor_config"]["allowed_tools"])
-            for gap in feedback["gaps"]:
-                for target in gap.get("targets", []):
-                    if (target["kind"] == "tool" and target["value"] not in allowed or
-                            target["kind"] == "workspace_path" and not allowed.intersection({"read_file", "process_execute", "shell_execute"})):
-                        raise ValueError("Current workflow node cannot collect the required evidence with its allowed tools")
-        self.reopen_for_acceptance(feedback_objective(feedback), "acceptance-repair-" + identifier.split(":")[-1][:20])
-        application = {"feedback_id": identifier, "revision": self.controller.revision,
-                       "step_ids": [n["id"] for n in self.controller.nodes if n["status"] not in TERMINAL]}
-        self._feedback_applications[identifier] = application
-        return application
-
-    def reopen_for_acceptance(self, objective=None, identifier=None):
-        active = next((node for node in self.controller.nodes if node["id"] == self._active), None)
-        if active and active["status"] == "running" and active["executor_kind"] != "llm" and self.is_final_node():
-            active.update(status="succeeded", provenance="Executor returned; task acceptance requires repair")
-        if self.unfinished():
-            return
-        if len(self.controller.nodes) >= self.controller.max_nodes:
-            raise ValueError("Workflow node budget exhausted before acceptance repair")
-        nodes = [
-            *self.controller.nodes,
-            {
-                "id": identifier or f"acceptance-repair-{self.controller.revision + 1}",
-                "objective": objective or "Resolve the recorded failed task acceptance conditions and submit the final deliverable",
-            },
-        ]
-        self.controller.propose({"base_revision": self.controller.revision, "reason": "Task acceptance requires repair", "nodes": nodes})
 
     def is_final_node(self):
         return not any(node["status"] not in TERMINAL and node["id"] != self._active for node in self.controller.nodes)
@@ -177,7 +137,7 @@ class DynamicWorkflowPolicy:
         if self.is_final_node() and any(ref.id == "finish" for ref in self._normal_refs):
             completion = (
                 "This is the final workflow node. Use finish with the final report when the work is ready; "
-                "finish verifies task acceptance and completes this node. No separate node-completion call is needed."
+                "finish completes this node. No separate node-completion call is needed."
             )
         constraint = Constraint(
             "dynamic-workflow",
@@ -216,10 +176,6 @@ class DynamicWorkflowPolicy:
             raise ValueError("No running workflow node")
         if node.get("completion_criteria") and not evidence.strip():
             raise ValueError("Node completion requires evidence")
-        if self.is_final_node() and hasattr(self, "completion_prepare") and not await self.completion_prepare(evidence):
-            raise ValueError("Task acceptance conditions are not satisfied")
-        if self.is_final_node() and (reason := getattr(self, "completion_check", lambda: None)()):
-            raise ValueError(reason)
         artifact_refs = list(artifact_refs)
         if len(evidence) > 2000 and (artifact_refs or hasattr(self, "publish_artifact")):
             if not artifact_refs and hasattr(self, "publish_artifact"):
@@ -303,13 +259,6 @@ class DynamicWorkflowPolicy:
                         control = result.value.control
                         decision = result.value.context.state.decisions[-1] if result.value.context.state.decisions else None
                         final_answer = control.kind == "completed" if control else decision and not (decision.metadata or {}).get("parseFallback")
-                        observations = result.value.context.state.observations[len(context.state.observations):]
-                        completion_pending = (result.value.trace.metadata or {}).get("acceptanceCompletionPending") or any(
-                            (o.metadata or {}).get("controlFlow", {}).get("reason") == "acceptance_failed" for o in observations)
-                        if completion_pending:
-                            # TaskAssembly owns this already-assessed candidate.
-                            # Its rejected tool result is not a new final answer.
-                            final_answer = False
                         if node["status"] == "running" and final_answer:
                             try:
                                 await self.complete_active(thaw_json(result.value.output) or "")
@@ -334,17 +283,11 @@ class DynamicWorkflowPolicy:
                         if directive.get("control"):
                             return ok(self._node_result(prompt, runtime, None, directive["control"]["kind"]))
                         if directive.get("inputs"):
-                            await self.apply_success_guidance(directive['inputs'], runtime)
                             guidance = "\n".join(item["content"] for item in directive["inputs"])
                             prompt = replace(prompt, goal=replace(prompt.goal, objective=f"{prompt.goal.objective}\n\nUser guidance:\n{guidance}"))
                             cp["context"] = prompt
                             cp["input_cursor"] = directive["inputs"][-1]["seq"]
                             self.execution.boundary(cp)
-                    if hasattr(self, "prepare_acceptance"):
-                        try:
-                            prompt = await self.prepare_acceptance(prompt, runtime, cp)
-                        except (ValueError, RuntimeError) as exc:
-                            return ok(self._node_result(prompt, runtime, str(exc), "paused"))
                     config = node["executor_config"]
                     if node["executor_kind"] == "tool":
                         result = await runtime.call_tool(

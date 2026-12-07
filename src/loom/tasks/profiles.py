@@ -68,7 +68,6 @@ def select_task_profile(request: TaskRequest) -> TaskProfile:
 
     # Auto selects a neutral execution role. Substrings such as "repo" inside
     # "reports/" must never add smoke tests or other unrequested obligations.
-    # The original objective/constraints remain the acceptance planner's input;
     # project_audit is available only through an explicit profile selection.
     return GENERAL_PROFILE
 

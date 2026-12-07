@@ -75,10 +75,6 @@ if implementation paths/commands cannot yet be determined, plan discovery first.
 Human skip_work entries in answers describe skipped attempts, their blockers and unfinished acceptance goals.
 In the next plan, explicitly reconsider how to meet those goals: retry with a viable method, restructure work,
 or explain what must be deferred and why. Skipping is never completion or permission to drop committed acceptance.
-Host execution_gap entries in answers report a terminated attempt's verified acceptance gaps: the unsatisfied
-criteria with their missing facts, plus the criteria that attempt already demonstrated. Re-plan the remaining
-criteria with a viable method or decomposition, or explain what must wait. Demonstrated criteria are observations
-from that attempt only and never close acceptance on their own.
 For a current unfinished stage, propose_stage is a full revision; preserve original user requirements and explain the change.
 Use review_stage completed only with complete recorded acceptance support; otherwise revise with propose_stage or request_input.
 wait means a concrete external condition or no valuable new work, never an invented permission requirement.

@@ -10,12 +10,10 @@ from loom.llm.api import LlmResponse, LlmToolCall
 from loom.service.controller import LoomService
 from loom.tasks.assembly import default_plugin_registry
 from loom.tools.collections import ToolCollection
-from tests.acceptance_fakes import FixtureVerifier
 from tests.service.test_controller import command, wait_state
 
 
 class GeneralProvider:
-    verification_provider = FixtureVerifier()
 
     model = "general-test"
 
@@ -40,7 +38,6 @@ def general_provider_factory(state):
 
 
 class WorkspaceReportProvider:
-    verification_provider = FixtureVerifier()
 
     model = "workspace-report-test"
 
@@ -93,7 +90,6 @@ def test_durable_research_session_saves_workspace_report_and_artifacts(tmp_path)
 
 
 class PagedSourceProvider:
-    verification_provider = FixtureVerifier()
 
     model = "paged-source-test"
 
@@ -253,7 +249,7 @@ def test_large_research_result_compacts_and_retains_session_artifact(tmp_path):
         # Three pinned nodes and tool instructions fit; the 64 KB source must
         # compact against the runtime window (legacy plugin overrides are ignored).
         sid = service.create("source", {"objective": f"source {url}", "task_spec": spec,
-                                        "limits": {"max_window_chars": 22000}})["session_id"]
+                                        "limits": {"max_window_chars": 16000}})["session_id"]
         state = wait_state(service, sid, "idle")
         assert requests == ["/source"]
         events = service.events(sid, 0, limit=200)

@@ -1,7 +1,7 @@
 """Task-local review state. Host receipts are facts; solver notes remain claims.
 
 Full state lives in artifacts/checkpoints, never in the model window. No tool
-execution, acceptance decisions, or long-term memory writes belong here.
+execution or long-term memory writes belong here.
 """
 
 import hashlib
@@ -179,7 +179,7 @@ class ReviewWorkingSet:
         if meaningful:
             self.data["stalled_reads"] = 0
         self.changed()
-        result = {"accepted": True, "revision": self.data["revision"], "note": "Notes retained as claims; acceptance is independent."}
+        result = {"accepted": True, "revision": self.data["revision"], "note": "Notes retained as claims."}
         self.data["changes"][change["change_id"]] = {"digest": digest, "result": result}
         return deepcopy(result)
 
@@ -320,7 +320,7 @@ def notes_tool_ref():
                       ["evidence_id", "state", "reason"])
     return ToolRef("record_context_notes",
                    "Persist incremental review findings and unanswered questions before collecting another batch. "
-                   "Use evidence IDs and exact ranges from context_working_set. Notes are claims, not acceptance. "
+                   "Use evidence IDs and exact ranges from context_working_set. Notes are claims, not verified conclusions. "
                    "Preserve IDs when revising; omitted entries remain. Retry the same change_id with identical content.",
                    input_schema=obj({"change_id": identifier, "base_revision": {"type": "integer", "minimum": 0},
                                      **{key: {"type": "array", "items": schema, "maxItems": 20}

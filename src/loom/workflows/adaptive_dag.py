@@ -99,7 +99,7 @@ class AdaptiveDagWorkflow(DynamicWorkflowPolicy):
         if node:
             control = (f"Current node: {node['id']}: {node['objective']}. Workflow revision {self.controller.revision}. "
                        "Apply current user guidance to unfinished work. " +
-                       ("Use finish with the final report; task acceptance is required." if self.is_final_node()
+                       ("Use finish with the final report when the work is ready." if self.is_final_node()
                         else "Use complete_node with evidence and named outputs when this node is done.") +
                        " Use revise_workflow for future changes. Node index: " + str([
                            {k: n[k] for k in ("id", "objective", "dependencies", "status")} for n in self.controller.nodes]))
@@ -121,7 +121,7 @@ class AdaptiveDagWorkflow(DynamicWorkflowPolicy):
                      "Isolated file branches are enabled: isolated_write=true permits only read_file/write_file inside a private snapshot. "
                      "Main workspace integration is host-controlled and conflicts pause for review. Shell/external effects cannot run in a branch. ") +
                     "Inputs use {from_node,output_name,required}; outputs use {name,kind}. complete_node includes an outputs object for named results. "
-                    "Integrate branch results in this original context; final finish still requires task acceptance.")
+                    "Integrate branch results in this original context before the final finish.")
         if self.parallel['mode'] == 'pipeline':
             contract += (' Ready dependencies may start before unrelated peers finish. An independent read-only main node can use '
                          'execution_hint=main_candidate to retain this conversation while peers run; final integration remains serial.')
@@ -212,7 +212,7 @@ class AdaptiveDagWorkflow(DynamicWorkflowPolicy):
             if len(unfinished) == 1 and unfinished[0]["outputs"] and unfinished[0]["status"] != "failed":
                 self.controller.propose(dict(base_revision=self.controller.revision, reason="Named results require parent integration",
                     nodes=[*self.controller.nodes, dict(id="integrate-" + uuid.uuid4().hex[:8],
-                        objective="Integrate results, verify the full task and submit the final report", dependencies=[unfinished[0]["id"]])]))
+                        objective="Integrate results and submit the final report", dependencies=[unfinished[0]["id"]])]))
             active = [n for n in self.controller.nodes if n["status"] == "running"]
             candidates = []
             if not active:

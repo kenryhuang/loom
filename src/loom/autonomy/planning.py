@@ -29,11 +29,6 @@ def wake(store, agent):
         agent["next_schedule_at"] = store.now()
 
 
-def _clip(value, limit=500):
-    text = str(value)
-    return text if len(text) <= limit else text[:limit]
-
-
 def input_key(agent, objective, state, stage, sources, executions, trigger=None):
     return digest(dict(engine=agent.get("planning_engine"), protocol_version=PROTOCOL_VERSION, role=role_signature(agent["role"]), objective=objective,
         stage=stage, answers=state.get("answers", []), required_revision=state.get("required_revision"),
@@ -162,85 +157,10 @@ class ObjectiveCoordinator:
             blocker = from_exception(exc, work["id"], work.get("contract_digest"), None)
             blocker["owner_ref"] = dict(kind="work_package", id=work["id"], revision=work.get("contract_revision", 1))
             blocker["allowed_actions"] = [dict(type="replan", objective_id=work["objective_id"])]
-            try:
-                if self.maybe_gap_replan(db, aid, current, exc):
-                    blocker["details"]["auto_replan"] = True
-            except Exception as replan_error:
-                # The blocker alone preserves the failure; a broken replan request
-                # must never take down the queue pass.
-                self.store.event(db, aid, "plan.execution_gap.error",
-                                 dict(work_package_id=work["id"], reason=str(replan_error)))
             if current.get("blocker") != blocker:
                 current.update(blocker=blocker, blocked_reason=str(exc))
                 self.store.put(db, "agent_work_packages", current)
                 self.store.event(db, aid, "plan.work.waiting", dict(work_package_id=work["id"], blocker=blocker))
-
-    CONTENT_CAUSES = {"business_violation", "evidence_gap", "evidence_unavailable", "method_issue", "definition_issue"}
-    RECONCILE_CAUSES = {"EXECUTION_UNKNOWN", "ACCEPTANCE_BINDING_UNAVAILABLE", "ACCEPTANCE_SOURCE_CHANGED"}
-
-    def maybe_gap_replan(self, db, aid, work, exc):
-        """Hand a verified acceptance gap to the planner; execution is never restarted here."""
-        report = (getattr(exc, "details", None) or {}).get("recovery")
-        if not isinstance(report, dict):
-            return False
-        causes = report.get("causes") or []
-        codes = [str(c.get("code")) for c in causes]
-        if not any(c in self.CONTENT_CAUSES or c.startswith("ACCEPTANCE_") for c in codes):
-            return False
-        if any(c in self.RECONCILE_CAUSES for c in codes):
-            return False
-        agent = self.store.get(db, "agents", aid)
-        if agent.get("planning_engine") != 2:
-            return False
-        objective = next((o for o in agent["role"]["long_term_objectives"] if o["id"] == work.get("objective_id")), None)
-        if objective is None:
-            return False
-        state = planning_state(self.store, db, agent, objective)
-        if state.get("revision_requested"):
-            return False
-        stage = self.store.get(db, "agent_stages", state["stage_id"], aid) if state.get("stage_id") else None
-        if not stage or stage["state"] in TERMINAL or stage.get("plan_id") != work.get("plan_id"):
-            return False
-        satisfied, run_id = [], work.get("terminal_run_id")
-        if work.get("session_id"):
-            try:
-                session = self.store.sessions._load(db, work["session_id"])
-                # A paused attempt has no terminal run yet; the gap belongs to the in-flight run.
-                run_id = run_id or (session.get("run") or {}).get("id")
-                acceptance = session.get("acceptance") or {}
-                texts = {r["id"]: r["description"] for r in (acceptance.get("contract") or {}).get("requirements") or []}
-                satisfied = [dict(requirement_id=r["requirement_id"], text=_clip(texts.get(r["requirement_id"], ""), 200))
-                             for r in acceptance.get("results") or [] if r.get("status") == "satisfied"][:12]
-            except Exception:
-                satisfied = []
-        fingerprint = digest([work["id"], run_id, sorted(codes)])
-        today = self.store.clock().astimezone(ZoneInfo(agent["role"]["timezone"])).date().isoformat()
-        replans = [r for r in state.get("gap_replans", []) if isinstance(r, dict)]
-        if fingerprint in {r.get("fingerprint") for r in replans}:
-            return False
-        from loom.autonomy.acceptance import objective_view
-
-        policy = objective_view(agent, objective)["stage_planning"]
-        if sum(1 for r in replans if str(r.get("at", ""))[:10] == today) >= policy["max_replans_without_progress"]:
-            return False
-        answer = dict(type="execution_gap", producer="host", work_package_id=work["id"],
-                      run_id=run_id, reason=_clip(str(exc)),
-                      satisfied=satisfied,
-                      gaps=[dict(code=str(c.get("code")), reason=_clip((c.get("details") or {}).get("reason") or ""),
-                                 required_fact=_clip((c.get("details") or {}).get("required_fact") or ""),
-                                 suggested_action=_clip((c.get("details") or {}).get("suggested_action") or ""))
-                            for c in causes[:8]],
-                      at=self.store.now())
-        state["answers"].append(answer)
-        replans.append(dict(fingerprint=fingerprint, at=self.store.now()))
-        state.update(revision_requested=True, state="ready", last_input=None, next_review_at="",
-                     gap_replans=replans, revision=state["revision"] + 1)
-        self.store.put(db, "agent_objective_planning", state)
-        wake(self.store, agent)
-        self.store.put(db, "agents", agent)
-        self.store.event(db, aid, "plan.execution_gap.requested",
-                         dict(work_package_id=work["id"], fingerprint=fingerprint, causes=codes))
-        return True
 
     def advance(self, aid, oid):
         store = self.store
@@ -266,7 +186,6 @@ class ObjectiveCoordinator:
                     store.put(db, 'agent_objective_planning', state)
                     store.event(db, aid, 'plan.definition.blocked', dict(objective_id=oid, stage_id=stage and stage['id'], reason=str(exc)))
                 return False
-            self.reconcile_execution_repair(db, agent, state, stage)
             sources = planning_facts(store, db, aid)
             trigger = self.trigger(agent, objective, sources)
             key = input_key(agent, objective, state, stage, sources, execution_facts(store, db, aid, oid), trigger)
@@ -424,31 +343,6 @@ class ObjectiveCoordinator:
                 store.put(db, "agent_runs", saved)
                 store.event(db, aid, "plan.rejected", dict(run_id=rid, objective_id=oid, reason=str(exc)))
             return False
-
-    def reconcile_execution_repair(self, db, agent, state, stage):
-        """A resumed execution can satisfy the gap that requested a revision.
-
-        Release only host repair requests backed by completed deliveries. Human
-        changes still require a revision; stage completion still requires review.
-        """
-        from loom.autonomy.acceptance import recorded_verdict
-
-        latest = (state.get("answers") or [{}])[-1]
-        if (not stage or not state.get("revision_requested")
-                or latest.get("type") != "execution_gap" or latest.get("producer") != "host"
-                or state.get("required_revision") or state.get("requested_goals")):
-            return
-        goals = [self.store.get(db, "agent_goals", gid, agent["id"]) for gid in stage["goal_ids"]]
-        works = [w for w in self.store.rows(db, "agent_work_packages", agent["id"])
-                 if w.get("plan_id") == stage.get("plan_id") and not w.get("superseded_contract")]
-        if (not goals or not works or any(g["state"] != "completed" or g.get("source_changed") for g in goals)
-                or any(not any(w["goal_id"] == g["id"] for w in works) for g in goals)
-                or any(w["state"] != "succeeded" or not recorded_verdict(db, w) for w in works)):
-            return
-        state.update(revision_requested=False, state="active", last_input=None, next_review_at="",
-                     blocker=None, no_progress=0, revision=state["revision"] + 1)
-        self.store.put(db, "agent_objective_planning", state)
-        self.store.event(db, agent["id"], "plan.execution_repair.resolved", dict(stage_id=stage["id"]))
 
     def commit(self, db, agent, state, objective, decision, compiled, rid):
         store, aid = self.store, agent["id"]

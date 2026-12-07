@@ -35,19 +35,13 @@ def record_session_state(db, state):
     if db.execute("SELECT 1 FROM agent_learning_cycles WHERE id=?", (identifier,)).fetchone():
         return
     cursor = state["event_cursor"]
-    gate = db.execute(
-        "SELECT body FROM events WHERE session_id=? AND seq<=? AND json_extract(body,'$.run_id')=? "
-        "AND json_extract(body,'$.type') IN ('acceptance.gate.passed','acceptance.gate.blocked') ORDER BY seq DESC LIMIT 1",
-        (state["session_id"], cursor, rid),
-    ).fetchone()
     from loom.autonomy.acceptance import verdict
 
-    work["acceptance_result"] = verdict(work, rid, state["session_id"], cursor, json.loads(gate[0]) if gate else None,
-                                        pinned=binding.get("acceptance_contract"))
-    passed = work["acceptance_result"]["status"] == "passed"
+    passed = status == "completed"
+    work["acceptance_result"] = verdict(work, rid, state["session_id"], cursor, passed)
     work.update(
-        state="skipped" if work["state"] == "skipped" else "succeeded" if status == "completed" and passed else ("cancelled" if status == "stopped" else "failed"),
-        blocked_reason=None if status == "completed" and passed else (run.get("reason") or ("Acceptance did not pass" if status == "completed" else status)),
+        state="skipped" if work["state"] == "skipped" else "succeeded" if passed else ("cancelled" if status == "stopped" else "failed"),
+        blocked_reason=None if passed else (run.get("reason") or status),
         terminal_run_id=rid,
         outcome=dict(run_state=status, reason=run.get("reason"), acceptance="passed" if passed else "unknown", event_cursor=cursor,
                      artifacts=state.get("output_artifacts", [])),

@@ -152,7 +152,7 @@ class ManagedStep:
         if len(content) > 4000:
             content = content[:2000] + "\n[Invalid response abbreviated; full response retained in execution events]\n" + content[-1000:]
         cp["messages"].append(LlmMessage("assistant", content, tool_calls=response.tool_calls))
-        detail = (problem["reason"] + " No action was executed from this response; it was not submitted for acceptance. "
+        detail = (problem["reason"] + " No action was executed from this response. "
                   "Return one complete native tool call or valid JSON decision. Keep arguments concise; "
                   "Preserve all required outcomes and evidence references. Do not use a partial report or truncation placeholder. "
                   "Do not repeat previously completed tools. Available tools: " + ", ".join(cp.get("visible_tool_ids", [])))
@@ -180,7 +180,7 @@ class ManagedStep:
             return suspended
         if cp.get("input_cursor", 0) != cursor:
             cp.pop("terminal", None)
-            return self._result(cp, runtime, "continue", "New guidance requires execution and acceptance")
+            return self._result(cp, runtime, "continue", "New guidance requires execution")
         terminal = cp["terminal"]
         return self._result(cp, runtime, terminal["kind"], parsed=terminal["parsed"])
 
@@ -190,12 +190,6 @@ class ManagedStep:
             if suspended is not None:
                 return suspended
             self.assembly.context = cp["context"]
-            if not await self.assembly.prepare_completion(value.get("report", ""), reuse_current=True, origin="finish_recovery"):
-                cp.pop("terminal", None)
-                result = self._result(cp, runtime, "continue")
-                return ok(replace(result.value, trace=replace(result.value.trace, metadata={
-                    **(result.value.trace.metadata or {}), "acceptanceCompletionPending": True,
-                })))
         await self._interrupt_batch(cp, runtime, "Task completed")
         cp["phase"] = "step_done"
         parsed = _parse_decision(cp["response"].content if cp.get("response") else "", cp["trace_id"])
@@ -452,14 +446,8 @@ class ManagedStep:
             )
             if self.assembly:
                 self.assembly.update_goal(cp["context"].goal)
+                cp["context"] = self.assembly.refresh_environment(cp["context"])
                 self.assembly.context = cp["context"]
-                try:
-                    await self.assembly.acceptance.apply_user_inputs(inputs, runtime)
-                    self.assembly.acceptance.goal(cp["context"])
-                    await self.assembly.acceptance.prepare(cp["context"], runtime)
-                    cp["context"] = self.assembly.project_acceptance(cp["context"])
-                except (ValueError, RuntimeError) as exc:
-                    return self._result(cp, runtime, "paused", str(exc))
                 cp["messages"][0] = self.assembly.context_manager.project(cp["context"])[0]
             else:
                 cp["messages"][0] = build_messages(cp["context"])[0]
@@ -479,40 +467,26 @@ class ManagedStep:
     async def __call__(self, context, runtime):
         restored = getattr(self.execution, "checkpoint", None)
         assembly_revision = getattr(self.execution, "assembly_revision", None)
-        if assembly_revision and (not restored or restored.get("assembly_revision") != assembly_revision):
-            if restored:
-                # Preserve completed observations/messages; never dispatch decisions made for old tools.
-                if restored["phase"] == "after_llm" and restored.get("response"):
-                    for call in restored["response"].tool_calls:
-                        await self._emit(runtime, "tool.interrupted", tool_call_id=call.id, tool_id=call.name,
-                                         reason="Task tools updated while paused")
-                if restored["phase"] == "tool_batch":
-                    await self._interrupt_batch(restored, runtime, "Task tools updated while paused")
-                restored.update(phase="before_llm", response=None, calls=[], tool_index=0, pending_input=None, missing_retries=0,
-                                assembly_revision=assembly_revision)
-                for key in ("terminal", "visible_tool_ids", "output_retries"):
-                    restored.pop(key, None)
-                restored["messages"].append(LlmMessage("user", "Task tools were updated while paused. "
-                    "Use the current tool definitions, preserve completed work, and reconsider your next action."))
-            if self.assembly and self.assembly.acceptance.invalidate("Task tools updated while paused"):
-                await self.assembly.acceptance.emit(runtime, "acceptance.invalidated")
+        if restored and assembly_revision and restored.get("assembly_revision") != assembly_revision:
+            # Preserve completed observations/messages; never dispatch decisions made for old tools.
+            if restored["phase"] == "after_llm" and restored.get("response"):
+                for call in restored["response"].tool_calls:
+                    await self._emit(runtime, "tool.interrupted", tool_call_id=call.id, tool_id=call.name,
+                                     reason="Task tools updated while paused")
+            if restored["phase"] == "tool_batch":
+                await self._interrupt_batch(restored, runtime, "Task tools updated while paused")
+            restored.update(phase="before_llm", response=None, calls=[], tool_index=0, pending_input=None, missing_retries=0,
+                            assembly_revision=assembly_revision)
+            for key in ("terminal", "visible_tool_ids", "output_retries"):
+                restored.pop(key, None)
+            restored["messages"].append(LlmMessage("user", "Task tools were updated while paused. "
+                "Use the current tool definitions, preserve completed work, and reconsider your next action."))
         self.execution.assembly_revision = None
         if restored and restored.get("terminal"):
             if self.planning and restored.get("planning"):
                 self.planning.restore(restored["planning"]).unwrap()
             if self.assembly and restored["terminal"]["kind"] == "completed":
-                self.assembly._acceptance_cp = restored
                 self.assembly.context = restored["context"]
-                candidate = restored["terminal"]["parsed"].get("output", "")
-                if not await self.assembly.prepare_completion(candidate, origin="resume_completion"):
-                    restored.pop("terminal", None)
-                    restored.update(phase="before_llm", response=None, calls=[], tool_index=0)
-                    restored["messages"].append(LlmMessage("user", "Completion could not be revalidated. " + self.assembly.acceptance.data["reason"]))
-                    self._checkpoint(restored)
-                    result = self._result(restored, runtime, "continue")
-                    return ok(replace(result.value, trace=replace(result.value.trace, metadata={
-                        **(result.value.trace.metadata or {}), "acceptanceCompletionPending": True,
-                    })))
             return await self._terminal(restored, runtime)
         if restored and restored.get("phase") != "step_done":
             cp = restored
@@ -549,32 +523,8 @@ class ManagedStep:
             for observation in cp["observations"]:
                 record(cp, observation.source, {}, observation)
         if self.assembly:
-            self.assembly._acceptance_cp = cp
+            cp["context"] = self.assembly.refresh_environment(cp["context"])
             self.assembly.context = cp["context"]
-            try:
-                await self.assembly.acceptance.prepare(cp["context"], runtime)
-            except (ValueError, RuntimeError) as exc:
-                self.assembly.acceptance.data.update(state="definition_blocked" if getattr(exc, 'code', '') == 'ACCEPTANCE_DEFINITION' else "verifier_error",
-                    reason=str(exc), cause_code=getattr(exc, 'code', 'ACCEPTANCE_PROTOCOL'))
-                await self.assembly.acceptance.emit(runtime, "acceptance.gate.blocked")
-                self._checkpoint(cp)
-                return self._result(cp, runtime, "paused", str(exc), reason_code=getattr(exc, 'code', 'ACCEPTANCE_PROTOCOL'))
-            if self.assembly.acceptance.data.get("resume_feedback_pending"):
-                return await self.assembly.resume_feedback_result(self._context(cp), runtime)
-            if self.assembly.acceptance.data.pop('resume_verification_pending', False):
-                gate = self.assembly.acceptance
-                pending = gate.data.get('pending_verification') or gate.data.get('verification_ledger')
-                candidate = gate.data.get('candidate')
-                cursor = cp.get('input_cursor', 0)
-                suspended = await self._boundary(cp, runtime)
-                if suspended is not None:
-                    return suspended
-                if (cp['phase'] == 'before_llm' and candidate and pending
-                        and cp.get('input_cursor', 0) == cursor and gate.fingerprint(candidate) == pending['binding']):
-                    # Resume the submitted candidate, not a newly worded solver
-                    # report that invalidates all paid evidence/page bindings.
-                    return await self._finish(cp, runtime, {'report': candidate})
-            cp["context"] = self.assembly.project_acceptance(cp["context"])
             cp["messages"][0] = self.assembly.context_manager.project(cp["context"])[0]
             self._checkpoint(cp)
         cp.pop("partial_report", None)
@@ -748,7 +698,7 @@ class ManagedStep:
                     cp["messages"].extend([
                         LlmMessage("assistant", response.content or ""),
                         LlmMessage("user", f"Tool selection rejected: {parsed['action'].target or '(missing target)'} is unavailable. "
-                                   "No tool was executed. Select a currently available tool; this was not submitted for acceptance."),
+                                   "No tool was executed. Select a currently available tool."),
                     ])
                     await self._emit(runtime, "tool.selection.rejected", tool_id=parsed["action"].target,
                                      available_tools=cp.get("visible_tool_ids", []))
@@ -775,20 +725,6 @@ class ManagedStep:
                     if cp["phase"] != "after_llm":
                         continue
                     self.assembly.context = cp["context"]
-                    await self.assembly.prepare_completion(parsed["output"], origin="direct_answer")
-                if finished and completion_due and self.assembly and self.assembly.completion_error():
-                    # Return to the owning Task Loop; it applies feedback and commits
-                    # the workflow transition before the next solver step.
-                    result = self._result(cp, runtime, "continue")
-                    return ok(replace(result.value, trace=replace(result.value.trace, metadata={
-                        **(result.value.trace.metadata or {}), "acceptanceCompletionPending": True,
-                    })))
-                if finished and completion_due and self.assembly:
-                    suspended = await self._boundary(cp, runtime)
-                    if suspended is not None:
-                        return suspended
-                    if cp["phase"] != "after_llm":
-                        continue
                 if finished and hasattr(self.planning, "complete_active"):
                     running = any(node["status"] == "running" for node in self.planning.controller.nodes)
                     if running:
@@ -915,9 +851,6 @@ class ManagedStep:
                     and finish_value.get("accepted", True)
                 ):
                     return await self._finish(cp, runtime, finish_value)
-                if call.name == "finish" and self.assembly and self.assembly.acceptance.data["state"] == "blocked":
-                    cp["phase"] = "before_llm"
-                    return self._result(cp, runtime, "paused", self.assembly.acceptance.data["reason"])
                 suspended = await self._boundary(cp, runtime)
                 if suspended is not None:
                     return suspended

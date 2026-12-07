@@ -206,7 +206,7 @@ async def test_knowledge_reader_is_bounded_scoped_and_distinguishes_document_che
 
 @pytest.mark.asyncio
 async def test_knowledge_evidence_satisfies_research_contract_and_survives_restore(tmp_path):
-    from tests.acceptance_fakes import prepared_assembly as TaskAssembly
+    from loom.tasks.assembly import TaskAssembly
 
     store = KnowledgeStore(tmp_path)
     base = store.create({"name": "References"})

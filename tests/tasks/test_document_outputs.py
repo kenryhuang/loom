@@ -5,10 +5,9 @@ import pytest
 
 from loom.core import ok, thaw_json
 from loom.llm.api import LlmResponse, LlmToolCall
+from loom.tasks.assembly import TaskAssembly
 from loom.tasks.request import TaskRequest, TaskRunOptions
 from loom.tasks.runner import make_task_context, run_generic_task
-from tests.acceptance_fakes import FixtureVerifier
-from tests.acceptance_fakes import prepared_assembly as TaskAssembly
 
 
 def report_request(workspace=None, *, access="read-write"):
@@ -109,20 +108,16 @@ async def test_write_failure_does_not_publish_report_or_satisfy_completion(tmp_p
 
 
 @pytest.mark.asyncio
-async def test_saved_report_contract_survives_restore_and_checks_document(tmp_path):
+async def test_saved_report_contract_survives_restore(tmp_path):
     request = report_request(tmp_path)
     assembly = TaskAssembly(request)
     restored = TaskAssembly(request)
     try:
         assert (await assembly.handlers()["create_report"]({"content": "analysis", "path": "analysis.md"})).ok
         restored.restore(assembly.snapshot())
-        before = restored.acceptance.fingerprint('answer')
-        assert before['files']['analysis.md']
+        assert restored.snapshot()["workspace_reports"]["analysis.md"]["artifact"]
         document = tmp_path / "analysis.md"
         document.write_text("changed")
-        assert restored.acceptance.fingerprint('answer') != before
-        document.unlink()
-        assert restored.acceptance.fingerprint('answer')['files']['analysis.md'] is None
         assert (await restored.handlers()["create_report"]({"content": "updated", "path": "analysis.md"})).ok
     finally:
         await assembly.close()
@@ -161,7 +156,6 @@ async def test_workspace_report_journal_replay_does_not_rewrite_document(tmp_pat
         assert replayed == original and bridge.artifacts == 1
         assert (tmp_path / "analysis.md").read_text() == "external edit"
         assert restored.snapshot()["workspace_reports"]["analysis.md"]["artifact"]["sha256"] == "digest"
-        assert restored.acceptance.fingerprint("answer")["files"]["analysis.md"]
     finally:
         await first.close()
         await restored.close()
@@ -173,7 +167,6 @@ async def test_research_finishes_with_saved_document_and_both_artifact_reference
     answer = "Analysis saved in reports/analysis.md."
 
     class Provider:
-        verification_provider = FixtureVerifier()
         model = "test"
         calls = 0
 
@@ -205,7 +198,6 @@ async def test_research_finishes_with_saved_document_and_both_artifact_reference
 @pytest.mark.asyncio
 async def test_plugin_output_configuration_does_not_invent_business_requirements(tmp_path):
     class Provider:
-        verification_provider = FixtureVerifier()
         model = "test"
 
         async def chat(self, messages, tools=None, cancellation=None, tool_choice=None):

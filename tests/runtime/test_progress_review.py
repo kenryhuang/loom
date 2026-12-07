@@ -8,7 +8,6 @@ from loom.runtime.workflow_routing import WorkflowRoutePhase, WorkflowRoutePolic
 from loom.tasks.request import TaskRequest, TaskRunOptions
 from loom.tasks.runner import make_task_context, run_generic_task
 from loom.tasks.tools import make_task_tools
-from tests.acceptance_fakes import FixtureVerifier
 
 
 def started(policy=None):
@@ -68,8 +67,8 @@ async def test_finish_during_review_completes_and_blocks_stale_tools(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_review_cannot_finish_without_required_source_verification():
-    from tests.acceptance_fakes import prepared_assembly as TaskAssembly
+async def test_review_finish_completes_the_route():
+    from loom.tasks.assembly import TaskAssembly
 
     request = TaskRequest(
         "Read https://example.org/ and summarize the source",
@@ -81,8 +80,8 @@ async def test_review_cannot_finish_without_required_source_verification():
     planning.route.mark_task_execution_started()
     planning.route.request_review("capability_gap", "No source fetched").unwrap()
     result = (await assembly.handlers()["finish"]({"report": "Summary from memory"})).unwrap()
-    assert result.value["accepted"] is False
-    assert planning.route.state.phase is WorkflowRoutePhase.REVIEWING
+    assert result.value["completed"]
+    assert planning.route.state.phase is WorkflowRoutePhase.COMPLETED
     await assembly.close()
 
 
@@ -107,7 +106,6 @@ async def test_task_can_finish_at_progress_review_without_extra_model_request(tm
     (tmp_path / "evidence").write_text("Verified evidence")
 
     class Provider:
-        verification_provider = FixtureVerifier()
         model = "test"
         calls = 0
 

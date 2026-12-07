@@ -2,7 +2,6 @@ import json
 
 from loom.core import ok
 from loom.llm import LlmResponse, LlmToolCall
-from tests.acceptance_fakes import FixtureVerifier
 
 
 def fact(identifier='memory:planet', **changes):
@@ -38,7 +37,6 @@ def seed(store, workspace, *, records=None, evaluation='eval-memory', session=No
 
 
 class MemoryProvider:
-    verification_provider = FixtureVerifier()
     model = 'memory-smoke'
 
     def __init__(self):
@@ -69,7 +67,6 @@ def memory_provider_factory(state):
 
 
 class PausedMemoryProvider:
-    verification_provider = FixtureVerifier()
     model = 'paused-memory-smoke'
 
     async def chat(self, messages, tools=None, cancellation=None, tool_choice=None):

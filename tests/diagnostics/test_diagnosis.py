@@ -274,7 +274,7 @@ def test_diagnosis_report_word_does_not_select_project_audit(setup, tmp_path):
     assert not any('markdown audit' in c.description or 'smoke' in c.description for c in context.identity.constraints)
 
 
-def test_old_audit_diagnosis_checkpoint_can_resume_after_repair_exhaustion(setup):
+def test_old_audit_diagnosis_checkpoint_can_resume(setup):
     from dataclasses import replace
 
     from loom.runtime.checkpoints import encode
@@ -295,8 +295,6 @@ def test_old_audit_diagnosis_checkpoint_can_resume_after_repair_exhaustion(setup
             audit = make_task_context(TaskRequest(state['task']['objective'], workspace=root, profile='project_audit')).unwrap()
             cp['context'] = replace(cp['context'], identity=audit.identity, goal=audit.goal,
                                     metadata={**cp['context'].metadata, 'profile': 'project_audit'})
-            cp['plugin_states']['acceptance'].update(attempts=2, state='blocked', reason='Acceptance repair limit reached',
-                                                     goal_digest='legacy-project-audit-goal')
             cp['output_retries'] = 2
             state['run']['checkpoint'] = manager.runtime.store.artifact_in_transaction(
                 db, runtime_sid, encode(cp), 'execution_checkpoint')

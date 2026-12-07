@@ -5,11 +5,9 @@ import shlex
 
 from loom.core import ok
 from loom.llm.api import LlmResponse, LlmToolCall, TokenUsage
-from tests.acceptance_fakes import FixtureVerifier
 
 
 class FakeProvider:
-    verification_provider = FixtureVerifier()
 
     model = "test-model"
 
@@ -63,7 +61,6 @@ def provider_factory(state):
 
 
 class MissingRouteProvider:
-    verification_provider = FixtureVerifier()
 
     model = "missing-route-test"
 
@@ -76,7 +73,6 @@ def routing_failure_provider_factory(state):
 
 
 class TransportFailureProvider:
-    verification_provider = FixtureVerifier()
     model = 'transport-fixture'
 
     async def chat(self, *args, **kwargs):
@@ -92,7 +88,6 @@ def transport_failure_provider_factory(state):
 
 
 class TurnPromptProvider:
-    verification_provider = FixtureVerifier()
 
     """Echo the actual projected request and transcript, rather than task state."""
 
@@ -124,7 +119,6 @@ def turn_prompt_provider_factory(state):
 
 
 class BudgetWrapProvider:
-    verification_provider = FixtureVerifier()
 
     model = "budget-wrap-test"
 

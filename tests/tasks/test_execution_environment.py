@@ -1,5 +1,4 @@
 import asyncio
-import json
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -115,7 +114,7 @@ def test_runtime_restore_refreshes_host_and_preserves_configured_shell(host, mon
     monkeypatch.setattr(environment.platform, "freedesktop_os_release", lambda: {"PRETTY_NAME": "Debian GNU/Linux 13"})
     restored = TaskAssembly(request)
     restored.restore(snapshot)
-    projected = restored.project_acceptance(old)
+    projected = restored.refresh_environment(old)
     assert old.metadata["execution_environment"]["os"] == "Darwin"
     assert projected.metadata["execution_environment"]["os"] == "Linux"
     prompt = restored.context_manager.project(projected)[0].content
@@ -130,21 +129,3 @@ def test_legacy_context_without_environment_gets_current_host(host, tmp_path):
     context = make_task_context(TaskRequest("Explain", workspace=tmp_path)).unwrap()
     context = replace(context, metadata={})
     assert '"os_name": "macOS"' in build_system_prompt(context)
-
-
-def test_acceptance_command_planner_receives_host_in_system_prompt(host):
-    assembly = TaskAssembly(TaskRequest("Explain", task_spec={}), plan_mode="off")
-    assembly.configure_acceptance(SimpleNamespace(model="fixture"))
-    captured = []
-
-    async def request(runtime, stage, prompt, text, seconds, **options):
-        from loom.llm import LlmResponse
-
-        captured.append(prompt)
-        return LlmResponse(content=json.dumps({"criteria": []}))
-
-    assembly.acceptance_model_request = request
-    asyncio.run(assembly.acceptance.model(None, "plan", "You design acceptance.", {}))
-    assert "Execution host environment:" in captured[0]
-    assert "BSD utilities" in captured[0]
-    asyncio.run(assembly.close())

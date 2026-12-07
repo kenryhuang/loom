@@ -78,7 +78,7 @@ class WorkerBridge:
 
     def rpc(self, kind, payload):
         digest = None
-        if kind == "publish_artifact" and payload.get("kind") == "acceptance_tool_evidence":
+        if kind == "publish_artifact" and payload.get("kind") == "tool_call_evidence":
             digest = hashlib.sha256(canonical(payload["value"]).encode()).hexdigest()
             if digest in self._evidence_artifacts:
                 if self.transport.error:

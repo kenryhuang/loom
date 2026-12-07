@@ -463,7 +463,7 @@ def test_malformed_decisions_are_corrected_without_accepting_nested_fragments(tm
         result = await run_managed(tmp_path, provider, execution)
         assert result.ok and result.value.output["action"]["input"]["report"] == "Complete corrected report"
         assert len(provider.calls) == 2 and not execution.operations
-        assert "not submitted for acceptance" in provider.calls[1][-1].content
+        assert "No action was executed from this response" in provider.calls[1][-1].content
     asyncio.run(scenario())
 
 
@@ -794,5 +794,5 @@ def test_unavailable_json_tool_action_is_not_a_completion_candidate(tmp_path):
         assert result.ok and result.value.control.kind == 'completed'
         assert len(provider.calls) == 2
         assert not execution.operations
-        assert any('not submitted for acceptance' in m.content for m in provider.calls[-1])
+        assert any('No action was executed from this response' in m.content for m in provider.calls[-1])
     asyncio.run(scenario())

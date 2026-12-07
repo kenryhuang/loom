@@ -41,7 +41,7 @@ def test_failed_run_restore_manifest_keeps_one_committed_state_and_source_identi
 
 
 @pytest.mark.parametrize("restarting,old_state", [(True, "failed"), (False, "completed"), (False, "stopped")])
-def test_new_task_or_restart_does_not_import_prior_acceptance(restarting, old_state):
+def test_new_task_or_restart_does_not_import_prior_state(restarting, old_state):
     state = {"run": {"id": "old", "state": old_state, "task_episode_id": "episode"},
              "messages": [{"role": "user", "seq": 2}], "input_cursor": 1, "context": None}
     intent = prepare_restore(state, {"plugin_states": {"acceptance": {"state": "passed"}}}, restarting=restarting)

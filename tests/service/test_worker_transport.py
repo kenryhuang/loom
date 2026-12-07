@@ -277,10 +277,10 @@ def test_sqlite_batch_error_rejects_worker_without_killing_supervisor(tmp_path):
 
 def test_identical_internal_evidence_reuses_only_committed_reference():
     connection = Connection()
-    connection.response = {"value": encode({"sha256": "saved", "kind": "acceptance_tool_evidence"})}
+    connection.response = {"value": encode({"sha256": "saved", "kind": "tool_call_evidence"})}
     connection.gate.set()
     bridge = WorkerBridge(connection, state())
-    payload = {"kind": "acceptance_tool_evidence", "value": {"input": {"path": "a"}, "output": {"content": "original"}}}
+    payload = {"kind": "tool_call_evidence", "value": {"input": {"path": "a"}, "output": {"content": "original"}}}
     try:
         first = bridge.rpc("publish_artifact", payload)
         repeated = bridge.rpc("publish_artifact", payload)
@@ -295,7 +295,7 @@ def test_identical_internal_evidence_reuses_only_committed_reference():
         bridge.rpc("publish_artifact", {"kind": "report", "value": "report"})
         assert len(connection.sent) == 4
         for i in range(130):
-            bridge.rpc("publish_artifact", {"kind": "acceptance_tool_evidence", "value": i})
+            bridge.rpc("publish_artifact", {"kind": "tool_call_evidence", "value": i})
         assert len(bridge._evidence_artifacts) == 128
     finally:
         bridge.close()
@@ -308,7 +308,7 @@ def test_failed_evidence_publication_is_never_cached():
     bridge = WorkerBridge(connection, state())
     try:
         with pytest.raises(RuntimeError, match="disk failure"):
-            bridge.rpc("publish_artifact", {"kind": "acceptance_tool_evidence", "value": {"input": {}, "output": "x"}})
+            bridge.rpc("publish_artifact", {"kind": "tool_call_evidence", "value": {"input": {}, "output": "x"}})
         assert not bridge._evidence_artifacts
     finally:
         with pytest.raises(RuntimeError, match="transport failed"):

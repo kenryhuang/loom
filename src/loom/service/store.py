@@ -7,7 +7,6 @@ import json
 import logging
 import sqlite3
 from contextlib import contextmanager
-from copy import deepcopy
 from pathlib import Path
 
 from loom.core import now_iso
@@ -127,7 +126,7 @@ class SessionStore:
             "payload": payload,
         }
         db.execute("INSERT INTO events VALUES(?,?,?)", (sid, seq, canonical(event)))
-        if (kind in {'acceptance.gate.passed', 'acceptance.gate.blocked', 'run.failed', 'run.stopped'}
+        if (kind in {'run.failed', 'run.stopped'}
                 and db.execute("SELECT 1 FROM sqlite_master WHERE name='skill_uses'").fetchone()):
             from loom.skills.runtime import record_outcome
 
@@ -348,8 +347,6 @@ class SessionStore:
                 state["control"] = control
                 task["state"] = "pausing" if state["run"] and state["run"]["state"] == "running" else "paused"
             elif kind == "resume":
-                if state['run']:
-                    state['run']['acceptance_budget_request'] = cid
                 if request and request["state"] == "pending":
                     state["control"] = None
                     task["state"] = "awaiting_input"
@@ -372,10 +369,6 @@ class SessionStore:
                              and updated_task['objective'].strip() != task['objective'].strip())
                 if redefined and producer == 'human':
                     state.pop('task_origin', None)
-                elif state.get('task_origin') and (state.get('acceptance') or {}).get('intent'):
-                    # A same-task restart also retains explicit user amendments
-                    # recorded by the acceptance controller after initial dispatch.
-                    state['task_origin'] = {**state['task_origin'], 'intent': deepcopy(state['acceptance']['intent'])}
                 if binding and redefined and producer == 'human':
                     link = db.execute('SELECT agent_id,work_package_id,taken_over FROM agent_sessions WHERE session_id=?', (sid,)).fetchone()
                     if (link and link['taken_over'] and link['agent_id'] == binding['agent_id']

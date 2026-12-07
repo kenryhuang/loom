@@ -10,7 +10,6 @@ from dataclasses import replace
 from loom.core import thaw_json
 from loom.llm.api import LlmMessage
 from loom.service.contracts import ServiceError, object_value, text
-from loom.tasks.acceptance import DEFAULTS as ACCEPTANCE_DEFAULTS
 from loom.tasks.assembly import default_plugin_registry
 from loom.tasks.config import create_provider_from_task_config, load_task_config
 
@@ -69,9 +68,7 @@ def capability_catalog(service):
         label, description, workspace = COLLECTIONS.get(identifier, (identifier, "Installed tool collection", False))
         collections.append({"id": identifier, "label": label, "description": description, "requires_workspace": workspace})
     plugins = {kind: [row for row in registry.catalog(kind) if row["version"] == "1"] for kind in ("context", "workflow")}
-    return {"tool_collections": collections, "plugins": plugins, "external_tools": service.store.external_tools.catalog(), "setup_recommendation": True,
-            "acceptance": {"required": True, "plan_stage": "before_execution", "verify_stage": "before_completion",
-                           "defaults": dict(ACCEPTANCE_DEFAULTS)}}
+    return {"tool_collections": collections, "plugins": plugins, "external_tools": service.store.external_tools.catalog(), "setup_recommendation": True}
 
 
 _SYSTEM_PROMPT = (
@@ -80,7 +77,7 @@ _SYSTEM_PROMPT = (
     "Choose exactly one task_type from the supplied types and the minimum sufficient tool_collections from the supplied catalog. "
     "A code explanation may need filesystem but not shell. Describe actual collection capabilities accurately; filesystem also permits editing. "
     "A reasoning/writing task needs no file or command access. "
-    "Select browser for Web UI, Canvas/WebGL defects or visual acceptance when available; local previews also need filesystem and shell. "
+    "Select browser for Web UI, Canvas/WebGL defects or visual inspection when available; local previews also need filesystem and shell. "
     "web_research reads supplied URLs; it is not a web search engine. Include task_control when available. "
     "Select relevant knowledge_base_ids from the supplied knowledge_bases using names, descriptions and document names. "
     "Include knowledge in tool_collections if any bases are selected; otherwise omit it. Do not bind unrelated bases. "
@@ -102,10 +99,6 @@ _SYSTEM_PROMPT = (
     "Include reasons only for selected items; when no items are selected, return {} for their reasons. "
     "Explain in the user's language. "
     "Task type is a starting template; collections may be adjusted independently. "
-    "Runtime acceptance is mandatory for every task, independently of chosen collections or workflow. "
-    "Its plan is generated after session creation from the actual bound workspace, before execution. "
-    "It verifies completion with available checks and independent semantic review. Select tools needed for task-relevant checks, "
-    "but do not invent an acceptance plugin or claim that a plan or checks have already run."
 )
 
 _SCOPE_PROMPTS = {
@@ -116,7 +109,7 @@ _SCOPE_PROMPTS = {
     ),
     "dispatch": (
         " required_tools is the work contract's mandatory runtime tool IDs. Select the minimum collections covering "
-        "all of them as well as task discovery and verification; never omit a required tool to reduce context. "
+        "all of them as well as task discovery and evidence collection; never omit a required tool to reduce context. "
         " Knowledge bases and external tools are bound at the agent role level, not per task: "
         "return empty knowledge_base_ids and external_tools, and omit the knowledge and external_tools collections. "
         "Add a top-level plan_mode field with one of \"auto\", \"force\", \"off\": \"force\" for multi-stage "
@@ -337,7 +330,6 @@ class SessionSetup:
             return {
                 **proposal,
                 "knowledge_bases": out["catalog"]["knowledge_bases"],
-                "acceptance": out["catalog"]["acceptance"],
                 "model": out["model"],
                 "elapsed_seconds": out["elapsed_seconds"],
                 "usage": out["usage"],

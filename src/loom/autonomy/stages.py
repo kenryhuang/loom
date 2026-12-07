@@ -59,11 +59,11 @@ def evidence(store, db, aid, goals):
         cursor = work["outcome"]["event_cursor"]
         events = db.execute(
             "SELECT body FROM events WHERE session_id=? AND seq<=? AND json_extract(body,'$.run_id')=? "
-            "AND json_extract(body,'$.type') IN ('tool.completed','acceptance.gate.passed','acceptance.gate.blocked') "
+            "AND json_extract(body,'$.type') IN ('tool.completed') "
             "ORDER BY seq DESC LIMIT 12",
             (sid, cursor, rid),
         ).fetchall()
-        passed = recorded_verdict(db, work)
+        passed = recorded_verdict(work)
         final_report = None
         outputs = []
         for event_row in reversed(events):
@@ -77,8 +77,7 @@ def evidence(store, db, aid, goals):
                     payload = json.loads(store.sessions.artifacts.read(ref["sha256"]))
                 except (OSError, ValueError, ServiceError):
                     continue
-            if (passed and payload.get("tool_id") == "finish"
-                    and event["seq"] >= work["acceptance_result"]["gate_seq"]):
+            if passed and payload.get("tool_id") == "finish":
                 output = payload.get("output")
                 value = output.get("value") if isinstance(output, dict) else None
                 if isinstance(value, dict) and value.get("completed") is True and isinstance(value.get("report"), str):

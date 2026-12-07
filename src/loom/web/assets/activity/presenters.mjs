@@ -1,4 +1,3 @@
-import { presentAcceptance } from "./acceptance.mjs";
 import { eventPresentation, meaningfulFields } from "./event-details.mjs";
 import {
   compact,
@@ -117,7 +116,6 @@ export function builtinPresenters() {
       outcome: compact(args.data.reason || args.data.error?.message || args.data.message) || "Expand for details",
       sections: usefulFields(args.data),
     }))
-    .register(({descriptor}) => descriptor.kind === "acceptance", presentAcceptance)
     .register(
       ({ descriptor }) => ["model", "thought"].includes(descriptor.kind),
       (args) => {

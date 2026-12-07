@@ -9,32 +9,14 @@ import pytest
 
 from loom.core import ok, thaw_json
 from loom.llm.api import LlmResponse, LlmToolCall
-from loom.tasks.assembly import load_task_spec
+from loom.tasks.assembly import TaskAssembly, load_task_spec
 from loom.tasks.evidence import PAGE_CHARS
 from loom.tasks.request import TaskRequest, TaskRunOptions
 from loom.tasks.runner import run_generic_task
 from loom.tools.collections import research_collection
-from tests.acceptance_fakes import FixtureVerifier
-from tests.acceptance_fakes import prepared_assembly as TaskAssembly
-
-
-class UnavailableSourceVerifier(FixtureVerifier):
-    async def chat(self, messages, tools=None, cancellation=None, **kwargs):
-        from tests.acceptance_fakes import response as verify_response
-        payload = json.loads(messages[1].content)
-        value = verify_response(messages[0].content, payload)
-        if messages[0].content.startswith('Assess only'):
-            for row in value['results']:
-                row.update(status='undetermined', evidence_ids=[])
-            value['verified_sources'] = []
-            value['issues'] = [dict(kind='evidence_unavailable', requirement_ids=[r['requirement_id'] for r in value['results']],
-                reason='Cannot inspect requested source ' + SOURCE, required_fact='Actual source contents',
-                suggested_action='Restore source access', targets=[])]
-        return ok(LlmResponse(json.dumps(value)))
 
 
 class AnswerProvider:
-    verification_provider = FixtureVerifier()
     model = "test"
 
     async def chat(self, messages, tools=None, cancellation=None, tool_choice=None):
@@ -144,17 +126,15 @@ def test_url_reading_cannot_use_general_tools_without_source_reader():
 
 
 @pytest.mark.asyncio
-async def test_manual_links_and_memory_cannot_complete_research(monkeypatch):
+async def test_finish_accepts_report_without_retrieval():
     spec = load_task_spec("examples/task-specs/research.yaml")
     assembly = TaskAssembly(TaskRequest(f"读取 {SOURCE} 并总结", task_spec=spec))
     await assembly.handlers()["create_report"]({"content": "模型记忆中的介绍", "sources": [SOURCE]})
     result = await assembly.handlers()["finish"]({"report": "模型记忆中的介绍"})
-    assert thaw_json(result.unwrap().value)["accepted"] is False
+    assert thaw_json(result.unwrap().value)["completed"] is True
     assert not assembly.snapshot()["verified_sources"]
-    provider = AnswerProvider()
-    provider.verification_provider = UnavailableSourceVerifier()
-    result = await run_generic_task(assembly.request, provider=provider)
-    assert result.ok and result.value.run_result.metrics.outcome == "paused"
+    result = await run_generic_task(assembly.request, provider=AnswerProvider())
+    assert result.ok and result.value.run_result.metrics.outcome == "pass"
     await assembly.close()
 
 
@@ -170,8 +150,8 @@ async def test_verified_retrieval_is_retained_and_finish_accepts_report(monkeypa
     restored.restore(assembly.snapshot())
     assert restored.snapshot()["verified_sources"][SOURCE] == fetched["artifact"]
     assert (
-        thaw_json((await restored.handlers()["finish"]({"report": "Python 是免费开源的语言。"})).unwrap().value)["accepted"] is False
-    )  # Retrieval alone is not task acceptance.
+        thaw_json((await restored.handlers()["finish"]({"report": "Python 是免费开源的语言。"})).unwrap().value)["completed"] is True
+    )
     await assembly.close()
     await restored.close()
 
@@ -211,14 +191,13 @@ async def test_source_journal_replay_restores_verified_proof_without_refetch(mon
 
 
 @pytest.mark.asyncio
-async def test_401_followed_by_model_memory_stays_incomplete(monkeypatch):
+async def test_401_followed_by_model_memory_completes(monkeypatch):
     def fail(*args, **kwargs):
         raise HTTPError(SOURCE, 401, "Unauthorized", {}, None)
 
     monkeypatch.setattr("loom.tools.collections.urlopen", fail)
 
     class Provider(AnswerProvider):
-        verification_provider = UnavailableSourceVerifier()
         calls = 0
 
         async def chat(self, messages, tools=None, cancellation=None, tool_choice=None):
@@ -229,8 +208,7 @@ async def test_401_followed_by_model_memory_stays_incomplete(monkeypatch):
 
     request = TaskRequest(f"读取 {SOURCE}", task_spec=load_task_spec("examples/task-specs/research.yaml"))
     result = await run_generic_task(request, provider=Provider(), options=TaskRunOptions(max_steps=3))
-    assert result.ok and result.value.run_result.metrics.outcome == "paused"
-    assert SOURCE in result.value.run_result.context.state.scratch["acceptance"]["reason"]
+    assert result.ok and result.value.run_result.metrics.outcome == "pass"
 
 
 @pytest.mark.asyncio
@@ -274,7 +252,6 @@ async def test_end_to_end_fetch_then_chinese_final_report(monkeypatch):
     serve(monkeypatch, response(gzip.compress(HTML.encode()), encoding="gzip"))
 
     class Provider(AnswerProvider):
-        verification_provider = FixtureVerifier()
         calls = 0
 
         async def chat(self, messages, tools=None, cancellation=None, tool_choice=None):
@@ -306,7 +283,6 @@ async def test_large_html_short_body_reaches_model_without_a_refetch_loop(monkey
     serve(monkeypatch, response(gzip.compress(html.encode()), encoding="gzip"))
 
     class Provider(AnswerProvider):
-        verification_provider = FixtureVerifier()
         calls = 0
 
         async def chat(self, messages, tools=None, cancellation=None, tool_choice=None):

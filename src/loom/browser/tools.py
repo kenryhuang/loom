@@ -99,8 +99,8 @@ class BrowserCollection(ToolCollection):
             ToolRef("browser_act", "Interact with an opened page using bounded recorded actions. page_id is ephemeral after restore.", input_schema={
                 "type": "object", "required": ["page_id", "steps"], "additionalProperties": False, "properties": {
                     "page_id": {"type": "string"}, "steps": {"type": "array", "maxItems": 12, "items": STEP}}}, timeout_ms=60000),
-            ToolRef("browser_observe", "Capture real viewport/canvas PNG images, DOM facts and page errors. Returns image artifact references and a visual "
-                    "description; images can be used by independent acceptance. Supply page_id and optional captures/assertions.",
+            ToolRef("browser_observe", "Capture real viewport/canvas PNG images, DOM facts and page errors. Returns image artifact references "
+                    "for later inspection. Supply page_id and optional captures/assertions.",
                     input_schema=OBSERVATION_SCHEMA, timeout_ms=60000),
         )
         handlers = {ref.id: self.handler(ref.id) for ref in refs}
@@ -108,8 +108,7 @@ class BrowserCollection(ToolCollection):
                                                     "browser_act": "side_effecting", "browser_observe": "read_only", "browser_close": "side_effecting"})
 
     def capability(self):
-        return {"installed": importlib.util.find_spec("playwright") is not None, "backend": "playwright_chromium", "canvas_webgl": "probe_on_open",
-                "model": getattr(getattr(self.assembly, "visual_provider", None), "model", None)}
+        return {"installed": importlib.util.find_spec("playwright") is not None, "backend": "playwright_chromium", "canvas_webgl": "probe_on_open"}
 
     def prepare(self, scenario, *, verification=False):
         scenario = validate_scenario(scenario)
@@ -214,8 +213,7 @@ class BrowserCollection(ToolCollection):
             frames.append(row)
             images.append(ImagePart(ref, width, height, row.get("id", f"frame-{index}")))
         bundle = {"schema_version": 1, **result, "frames": frames, "scenario": scenario, "scenario_digest": digest(scenario),
-                  "source_binding": binding, "goal_digest": self.assembly.acceptance.data["goal_digest"],
-                  "write_epoch": self.assembly.acceptance.data["write_epoch"], "run_id": self.assembly.run_id,
+                  "source_binding": binding, "goal_digest": self.assembly.goal_digest, "run_id": self.assembly.run_id,
                   "assurance": "browser_capture_and_recorded_assertions"}
         ref = self.assembly.publish_artifact(bundle, "visual_evidence")
         self.observations.append(ref)
@@ -245,8 +243,6 @@ class BrowserCollection(ToolCollection):
                 elif name == "browser_capture":
                     bundle, images, ref = await self.capture(value, options=options)
                     result = {"artifact": ref, "frames": bundle["frames"], "assertions": bundle["assertions"], "page_errors": bundle["page_errors"]}
-                    if not self.assembly.acceptance.verifying and self.assembly.visual_provider and self.assembly._task_runtime:
-                        result["visual_description"] = await self.assembly.describe_images(images, bundle)
                 elif name == "browser_open":
                     await self.close()
                     self.page_bindings.clear()
@@ -261,10 +257,6 @@ class BrowserCollection(ToolCollection):
                     result = await self.client.call({**value, "method": "observe"}, options)
                     bundle, images, ref = self.retain(result, {k: v for k, v in value.items() if k != "page_id"}, binding)
                     result = {"artifact": ref, "frames": bundle["frames"], "assertions": bundle["assertions"], "page_errors": bundle["page_errors"]}
-                    if self.assembly.visual_provider and self.assembly._task_runtime:
-                        result["visual_description"] = await self.assembly.describe_images(images, bundle)
-                    else:
-                        result["visual_description"] = "vision_model_unavailable: configure an image-capable visual_verification_model"
                 return ok(Observation(new_trace_id(), name, result, now_iso()))
             except (ValueError, OSError, ImportError) as exc:
                 return err(make_loom_error("BROWSER_UNAVAILABLE", str(exc), retryable=False))
