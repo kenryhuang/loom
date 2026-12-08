@@ -44,6 +44,10 @@ workspace_observation, source_status and reported_observation are planning refer
 Read the accepted delivery's evidence[].final_report.text before deciding the next stage. Use its dispositions,
 scope, sources and reopening conditions. If all directions are on hold and their triggers are unmet, return wait
 with those triggers and the delivery citation. If a direction is ready under the agreed objective, plan it.
+coverage lists host-computed gaps: incomplete_works not successfully executed, unfinished_goals, and stage or
+objective criteria with no passed delivery receipt. Close real gaps by scheduling or revising work, or defer with
+a concrete reason; a self-reported attempt report is a claim, not coverage. Never mark criteria covered to quiet
+the list.
 When project facts are missing, use a bounded read-only discovery to read the relevant workspace documents.
 Do not ask a person to look up, paste, confirm or save a report that the agent can read. Ask for a directional
 choice only when priorities or tradeoffs remain open; offer concrete alternatives grounded in the available facts.
@@ -60,10 +64,10 @@ Work packages have no generated acceptance checklist. Their requirement_refs ide
 execution_tools is capability admission metadata, not an instruction to call those tools or proof of success.
 Assign stage covers explicitly across work packages. Do not implicitly assign all parent requirements to the last package.
 Discovery work may have no requirement_refs: it contributes evidence, never a receipt claiming the parent outcome is complete.
-Workers establish a minimum sufficient success definition from original intent after bounded discovery, before execution.
+A work package completes when its execution finishes; unfinished or failed packages stay visible in coverage and
+may be rescheduled with a viable method.
 Do not prescribe mandatory verification commands or counts. User-requested process and actual restrictions remain binding.
-A method may change while the frozen business requirement and evidence strength remain fixed.
-Changing user success requires user authority; replanning cannot approve a worker's definition change.
+Changing user success requires user authority; replanning cannot rewrite original requirements.
 If a correction reveals a business conflict, do not keep paraphrasing the same proposal to evade validation.
 Use request_input when scope, priorities or an intended new contribution require a human choice. Ask a concrete
 question grounded in the conflicting outcomes, with meaningful options. Answers guide the next plan; they do

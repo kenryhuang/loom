@@ -1,9 +1,66 @@
 """Terminal facts and learning outbox are committed with the Session state."""
 
 import json
+import sqlite3
 
 from loom.autonomy.store import digest
 from loom.service.contracts import canonical
+
+
+def _record_execution_outcome(db, state, binding, work, run, passed):
+    """Publish the finished run's own report as a host-recorded execution fact.
+
+    The record is host-signed provenance (what actually ran and what it
+    reported), never a model claim; it stays unreviewed until a human confirms.
+    A memory failure must never roll back the work outcome commit.
+    """
+    try:
+        from loom.memory.repository import Repository
+        from loom.memory.repository import digest as memory_digest
+
+        rid = run["id"]
+        row = db.execute("SELECT body FROM agents WHERE id=?", (binding["agent_id"],)).fetchone()
+        workspace = ((json.loads(row[0]).get("role") or {}).get("working_directory")) if row else None
+        event = db.execute(
+            "SELECT json_extract(body,'$.payload.output.value.report') FROM events WHERE session_id=? AND seq<=? "
+            "AND json_extract(body,'$.type')='tool.completed' AND json_extract(body,'$.payload.tool_id')='finish' "
+            "ORDER BY seq DESC LIMIT 1",
+            (state["session_id"], state["event_cursor"]),
+        ).fetchone()
+        report = event[0] if event and isinstance(event[0], str) else ""
+        status = run.get("state") or "unknown"
+        record = dict(
+            id=f"execution-outcome:{work['id']}:{rid}",
+            kind="facts",
+            title="Execution outcome: " + work["objective"][:120],
+            summary=(work["objective"] + " — " + ("completed" if passed else status)
+                     + (f": {run.get('reason')}" if run.get("reason") else ""))[:2000],
+            scope=f"Agent {binding['agent_id']} objective {binding.get('objective_id')}; execution record",
+            confidence="high",
+            basis="host_execution_record",
+            category="execution",
+            run_id=rid,
+            goal_ids=[work["goal_id"]],
+            stage_ids=[work["stage_id"]] if work.get("stage_id") else [],
+            citations=[dict(ref=rid, quote=report[:8000])] if report.strip() else [],
+            evidence_refs=[dict(source_sha256=a["sha256"], field_path=a.get("kind", "report"))
+                           for a in work.get("outcome", {}).get("artifacts", []) if isinstance(a, dict) and a.get("sha256")],
+        )
+        source = dict(
+            session_id=state["session_id"],
+            run_id=rid,
+            analysis_id=None,
+            evaluation_id=f"execution:{rid}",
+            record_id=record["id"],
+            source_digest=memory_digest([state["session_id"], rid, state["event_cursor"]]),
+            content_digest=memory_digest(record),
+            created_at=work.get("created_at"),
+            evaluation_state="completed",
+        )
+        repo = Repository(".")
+        repo.ingest(db, ns=repo.namespace(db, workspace, state["session_id"]), record=record, source=source)
+    except (ValueError, KeyError, TypeError, sqlite3.Error, OSError):
+        return
 
 
 def record_session_state(db, state):
@@ -56,6 +113,7 @@ def record_session_state(db, state):
         body["causal_effect"] = "unknown"
         db.execute("UPDATE agent_memory_uses SET body=? WHERE id=?", (canonical(body), usage["id"]))
     db.execute("UPDATE agent_work_packages SET body=? WHERE id=?", (canonical(work), wid))
+    _record_execution_outcome(db, state, binding, work, run, passed)
     cycle = dict(
         id=identifier,
         agent_id=aid,

@@ -198,10 +198,13 @@ class ObjectiveCoordinator:
             goals = [g for g in store.rows(db, "agent_goals", aid) if g["long_term_objective_id"] == oid]
             history = [s for s in store.rows(db, "agent_stages", aid) if s["objective_id"] == oid]
             records = evidence(store, db, aid, goals)
+            # Every finished attempt's own report is planning input; the
+            # executor's finish report is the account of what actually ran.
+            goal_ids = {g["id"] for g in goals}
+            objective_works = [w for w in store.rows(db, "agent_work_packages", aid)
+                               if w.get("goal_id") in goal_ids and not w.get("superseded_contract")]
             prior_attempts = []
-            for work in store.rows(db, "agent_work_packages", aid):
-                if not stage or work.get("stage_id") != stage["id"] or work.get("superseded_contract"):
-                    continue
+            for work in objective_works:
                 if not work.get("session_id") or work["state"] == "succeeded":
                     continue
                 row = db.execute("SELECT seq,json_extract(body,'$.payload.input.report') FROM events WHERE session_id=? "
@@ -209,8 +212,11 @@ class ObjectiveCoordinator:
                     "ORDER BY seq DESC LIMIT 1", (work["session_id"],)).fetchone()
                 if row and isinstance(row[1], str):
                     prior_attempts.append(dict(work_package_id=work["id"], session_id=work["session_id"],
-                                               event_cursor=row[0], candidate=row[1][:16000], truncated=len(row[1]) > 16000,
-                                               status="unverified_candidate"))
+                                               event_cursor=row[0], candidate=row[1][:8000], truncated=len(row[1]) > 8000,
+                                               status="self_reported_attempt"))
+            from loom.autonomy.coverage import coverage_digest
+
+            coverage = coverage_digest(objective, stage, goals, objective_works, records)
             local = store.clock().astimezone(ZoneInfo(agent["role"]["timezone"]))
             day = local.date().isoformat()
             if not stage and state["daily_stages"].get(day, 0) >= objective["stage_planning"]["max_new_stages_per_day"]:
@@ -244,7 +250,7 @@ class ObjectiveCoordinator:
                            revision_requested=state.get("revision_requested", False),
                            stage=stage, evidence=records, existing_goals=goals, history=history,
                            context=dict(source_routes=agent["role"]["source_routes"]), source_status=sources,
-                           prior_attempts=prior_attempts[-3:],
+                           prior_attempts=prior_attempts[-5:], coverage=coverage,
                            delivery_index=delivery_index([s for s in history if not stage or s["id"] != stage["id"]],
                                [g for g in goals if not stage or g.get("stage_id") != stage["id"]]))
             if state["state"] == "waiting" and state.get("next_review_at") and not state.get("blocker"):
