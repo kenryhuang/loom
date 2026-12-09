@@ -17,7 +17,7 @@ def configure(facade, aid, **policy):
 
 
 def delivery(facade, aid, goal=None, *, passed=True):
-    from loom.autonomy.acceptance import contract_key, verdict
+    from loom.autonomy.acceptance import verdict
 
     store = facade.store
     goal = goal or store.add_goal(aid, "baseline", dict(objective="Baseline file inspection", acceptance=["Recorded baseline"]))
@@ -49,9 +49,7 @@ def delivery(facade, aid, goal=None, *, passed=True):
              dict(verified_sources=[c["id"] for c in work["acceptance_criteria"]] if passed else [])),
         ]:
             db.execute("INSERT OR REPLACE INTO events VALUES(?,?,?)", (sid, seq, json.dumps(dict(seq=seq, run_id=rid, type=kind, payload=payload))))
-        work["acceptance_result"] = verdict(work, rid, sid, 2, dict(seq=2, type="acceptance.gate.passed" if passed else "acceptance.gate.blocked",
-            payload=dict(verified_sources=[c["id"] for c in work["acceptance_criteria"]] if passed else [])),
-                                            pinned=contract_key(work["acceptance_criteria"]))
+        work["acceptance_result"] = verdict(work, rid, sid, 2, passed)
         store.put(db, "agent_work_packages", work)
     return goal
 

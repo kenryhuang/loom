@@ -14,7 +14,7 @@ from loom.autonomy.contracts import scheduling_policy, stage_enabled
 from loom.autonomy.plan_compiler import capabilities, compile_plan, environments
 from loom.autonomy.plan_evidence import PROTOCOL_VERSION
 from loom.autonomy.plan_evidence import prepare as prepare_evidence
-from loom.autonomy.plan_planner import PlanPlanner, model_context
+from loom.autonomy.plan_planner import PlanPlanner, StalePlanInput, model_context
 from loom.autonomy.stage_overlap import delivery_index
 from loom.autonomy.stages import TERMINAL, evidence, planning_state, role_signature
 from loom.autonomy.store import digest
@@ -39,8 +39,10 @@ def input_key(agent, objective, state, stage, sources, executions, trigger=None)
 def execution_facts(store, db, aid, oid):
     goals = [g for g in store.rows(db, "agent_goals", aid) if g["long_term_objective_id"] == oid]
     ids = {g["id"] for g in goals}
+    # The terminal outcome cursor makes a late-landing delivery a new input.
     return dict(goals=[(g["id"], g["revision"], g["state"]) for g in goals],
-                works=[(w["id"], w["state"], w.get("contract_digest"), w.get("run_ids", []))
+                works=[(w["id"], w["state"], w.get("contract_digest"), w.get("run_ids", []),
+                        (w.get("outcome") or {}).get("event_cursor"))
                        for w in store.rows(db, "agent_work_packages", aid) if w["goal_id"] in ids])
 
 
@@ -321,6 +323,24 @@ class ObjectiveCoordinator:
                 store.put(db, "agent_runs", saved)
                 store.event(db, aid, "plan.finished", dict(run_id=rid, state=saved["state"], objective_id=oid))
             return True
+        except StalePlanInput as exc:
+            # The recorded world moved past the validated input. Supersede the run
+            # without consuming the input key: the next pass re-plans on fresh facts.
+            with store.sessions.transaction() as db:
+                latest = store.get(db, "agents", aid)
+                if latest.get("planner_lease") == rid:
+                    latest["planner_lease"] = None
+                saved = store.get(db, "agent_runs", rid, aid)
+                saved.update(state="superseded", reason=str(exc))
+                # The revision bump gives the retry a fresh run identity: the
+                # superseded row never blocks re-planning the same objective.
+                current = planning_state(store, db, latest, objective)
+                current.update(revision=current["revision"] + 1)
+                store.put(db, "agent_objective_planning", current)
+                store.put(db, "agents", latest)
+                store.put(db, "agent_runs", saved)
+                store.event(db, aid, "plan.superseded", dict(run_id=rid, objective_id=oid, reason=str(exc)))
+            return False
         except Exception as exc:
             with store.sessions.transaction() as db:
                 latest = store.get(db, "agents", aid)

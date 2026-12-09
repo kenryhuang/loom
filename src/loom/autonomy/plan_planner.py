@@ -105,6 +105,38 @@ def model_context(payload):
     }
 
 
+class StalePlanInput(Exception):
+    """The recorded world moved past the validated input; supersede and re-plan."""
+
+    def __init__(self, reason):
+        super().__init__(reason)
+        self.code = "PLAN_INPUT_STALE"
+
+
+def _evidence_deliveries(context, stage):
+    goal_ids = set((stage or {}).get("goal_ids") or [])
+    return frozenset(
+        row["goal_id"]
+        for row in context.get("evidence", [])
+        if row.get("kind") == "delivery" and row.get("passed") and row.get("goal_id") in goal_ids
+    )
+
+
+def _fresh_deliveries(store, agent_id, stage):
+    """Delivery coverage read at validation time, never from the built input."""
+    goal_ids = set((stage or {}).get("goal_ids") or [])
+    if not goal_ids:
+        return frozenset()
+    delivered = set()
+    with store.sessions.read() as db:
+        for row in db.execute("SELECT body FROM agent_work_packages WHERE agent_id=?", (agent_id,)).fetchall():
+            work = json.loads(row[0])
+            if (work.get("goal_id") in goal_ids and not work.get("superseded_contract")
+                    and work.get("state") == "succeeded" and work.get("outcome")):
+                delivered.add(work["goal_id"])
+    return frozenset(delivered)
+
+
 class PlanPlanner:
     def __init__(self, service, store):
         self.service, self.store = service, store
@@ -131,6 +163,13 @@ class PlanPlanner:
             try:
                 compiled = compile_plan(self.service, agent, validation_context, value, envs, run_id, self.store.now())
             except ServiceError as exc:
+                if exc.code in {"ACCEPTANCE_EVIDENCE", "ACCEPTANCE_COVERAGE", "ACCEPTANCE_REFERENCE"}:
+                    # A closure rejection against a stale delivery view is not a
+                    # model error: retrying the same input cannot succeed, while a
+                    # fresh pass can. Supersede instead of burning corrections.
+                    stage = validation_context.get("stage")
+                    if stage and _fresh_deliveries(self.store, agent["id"], stage) - _evidence_deliveries(validation_context, stage):
+                        raise StalePlanInput("Delivery evidence landed after the planning input was built: " + str(exc)) from exc
                 if exc.code == 'PLAN_DIRECTION':
                     direction = exc.details
                 code = {'PLAN_DIRECTION': 'plan_direction', 'PLAN_SCHEMA': 'plan_schema',
