@@ -285,6 +285,8 @@ class SessionStore:
                 if kind == "supersede_input" and request["kind"] == "recovery":
                     raise ServiceError("Recovery cannot be superseded", 409)
             elif kind == "resume":
+                from loom.service.failures import check_resume_call_budget
+
                 if not task["objective"]:
                     raise ServiceError("Enter a task before starting execution", 409)
                 if state["run"] and state["run"]["state"] == "running":
@@ -293,6 +295,7 @@ class SessionStore:
                     raise ServiceError("Task cannot resume in this state", 409)
                 if request and request["state"] == "pending" and request["kind"] == "recovery":
                     raise ServiceError("Answer the pending recovery question first", 409)
+                check_resume_call_budget(state)
             elif kind == "complete_task" and task["state"] not in {"idle", "paused"}:
                 raise ServiceError("Pause or stop active execution before completing", 409)
             elif kind == "reopen_task" and task["state"] != "completed":
@@ -470,10 +473,11 @@ class SessionStore:
                 if row:
                     package = json.loads(row[0])
                     recovery = package.get("recovery") or {}
-                    if recovery.get("attempts") or recovery.get("exhausted"):
+                    call_blocked = (package.get("blocker") or {}).get("code") == "MODEL_CALL_BUDGET_EXCEEDED"
+                    if recovery.get("attempts") or recovery.get("exhausted") or call_blocked:
                         package["recovery"] = {"attempts": 0, "pending": None}
                         package["blocker"] = None
-                        if recovery.get("exhausted"):
+                        if recovery.get("exhausted") or call_blocked:
                             package["blocked_reason"] = None
                         db.execute(
                             "INSERT INTO agent_work_packages VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body",

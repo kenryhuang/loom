@@ -83,6 +83,7 @@ class LoomService:
         self.thread = None
         self.closed = False
         self._background = None
+        self._memory_index = None
         self.autonomy_enabled = autonomy_enabled
         self.agent_planner = agent_planner
         self.agent_stage_planner = agent_stage_planner
@@ -113,6 +114,10 @@ class LoomService:
         if self.autonomy_enabled:
             self.background.autonomy.start()
         if self.thread is None:
+            from loom.memory.lexical import IndexWorker, policy
+
+            if policy(self.store.path).mode != "legacy":
+                self._memory_index = IndexWorker(self.store.path)
             self.thread = threading.Thread(target=self._schedule, daemon=True, name="loom-supervisor")
             self.thread.start()
         return self
@@ -137,6 +142,7 @@ class LoomService:
         state.pop("control", None)
         state.pop("epoch", None)
         if state["run"]:
+            state["run"]["llm_calls"] = counters.get("llm_calls", 0)
             state["streams"] = state["run"].pop("streams", {})
             state["stream_origins"] = state["run"].pop("stream_origins", {})
             for key in ("checkpoint", "process", "attempt_id", "counters", "stream_offsets", "current_operation", "retry_requested"):
@@ -174,7 +180,8 @@ class LoomService:
                     if not (link and link[0]):
                         row = db.execute('SELECT body FROM agent_work_packages WHERE id=?', (binding['work_package_id'],)).fetchone()
                         work = json.loads(row[0]) if row else {}
-                        if not work or work.get('state') == 'skipped' or work.get('superseded_contract') or work.get('contract_digest') != binding.get('contract_digest'):
+                        if (not work or work.get('state') == 'skipped' or work.get('superseded_contract')
+                                or work.get('contract_digest') != binding.get('contract_digest')):
                             raise ServiceError('This execution contract was superseded; use the current stage plan', 409)
                         if command['type'] != 'resume':
                             raise ServiceError('Revise the stage plan or take over the Session before changing its execution contract', 409)
@@ -336,6 +343,16 @@ class LoomService:
                     item = json.loads(guidance[0])
                     item['applied_run_ids'] = list(dict.fromkeys([*item.get('applied_run_ids', []), run['id']]))
                     db.execute('UPDATE agent_guidance SET body=? WHERE id=?', (canonical(item), gid))
+        if state.get('autonomy') and event['type'] == 'llm.requested':
+            from loom.autonomy.store import digest
+            from loom.memory.feedback import exposures
+
+            sources = exposures(event.get("messages", ()))
+            if sources:
+                usage = dict(kind="exposed", sources=sources, run_id=run["id"], request_id=event.get("llm_call_id"),
+                             work_package_id=state["autonomy"]["work_package_id"])
+                db.execute("INSERT OR IGNORE INTO agent_memory_uses VALUES(?,?,?,?)",
+                           ("use_" + digest(usage), state["autonomy"]["agent_id"], run["id"], canonical(usage)))
         if state.get('autonomy') and event['type'] == 'memory.retrieved':
             from loom.autonomy.store import digest
 
@@ -504,7 +521,7 @@ class LoomService:
             if record['type'] == 'agent_record_use':
                 return record_use(self.background.autonomy.store, state['autonomy'], run['id'], decode(record['payload']))
             return build_snapshot(self.background.autonomy.store, state['autonomy']['agent_id'], binding=state['autonomy'],
-                                  session_id=sid, run_id=run['id'])
+                                  session_id=sid, run_id=run['id'], hint=decode(record['payload']).get("recovery_hint"))
 
         def handle(state, emit, db):
             run = state["run"]
@@ -730,7 +747,8 @@ class LoomService:
                         emit("input.cancelled", request)
                 run["reason"] = control.reason
                 run["stop_code"] = control.reason_code
-                emit("run.state.changed", {"state": run["state"], "reason": control.reason, "code": control.reason_code})
+                emit("run.state.changed", {"state": run["state"], "reason": control.reason, "code": control.reason_code,
+                                           "llm_calls": decode(run["counters"]).get("llm_calls", 0)})
                 state["task"]["revision"] += 1
                 emit("task.state.changed", {"state": state["task"]["state"], "revision": state["task"]["revision"]})
                 response = {"continue": control.kind == "continue"}
@@ -915,6 +933,8 @@ class LoomService:
         if self.closed:
             return
         self.closed = True
+        if self._memory_index is not None:
+            self._memory_index.close()
         if self._background is not None:
             self._background.close()
         if self.thread:

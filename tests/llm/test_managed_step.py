@@ -661,6 +661,7 @@ def test_budget_reserves_one_tool_free_partial_report_and_stops_batch(tmp_path):
         assert result.ok and result.value.control.kind == "paused"
         assert "Remaining:" in result.value.output
         assert not calls  # Last remaining call is synthesis, not more tool work.
+        assert result.value.control.reason_code == "MODEL_CALL_BUDGET_EXCEEDED"
         assert len(provider.calls) == 2
         assert "No tools are available" in provider.calls[-1][0].content
         assert result.value.context.state.scratch["partial_report"]["reason"]
@@ -694,6 +695,19 @@ def test_time_reserve_in_tool_batch_keeps_recovery_code(tmp_path):
         result = await run_managed(tmp_path, provider, TimedExecution(), {'read_file': read}, limits={'max_duration_seconds': 100})
         assert result.value.control.reason_code == 'ACTIVE_TIME_BUDGET_EXCEEDED'
     asyncio.run(scenario())
+
+
+def test_progress_records_repeated_workspace_reads_without_copying_source_text():
+    from loom.llm.progress import guidance, record, stop_reason
+    from loom.service.contracts import LIMITS
+
+    cp = {"llm_calls": 10, "usage": TokenUsage()}
+    for i in range(10):
+        record(cp, "read_file", {}, Observation(str(i), "read_file", {"path": "app/page.ts", "content": "private text"}, "now"))
+    assert stop_reason(cp, LIMITS) is None
+    assert cp["progress"]["evidence"] == [{"source": "app/page.ts", "text": "read_file × 10"}]
+    prompt = guidance(cp, LIMITS)
+    assert "Repeated file reads: 9" in prompt and "private text" not in prompt
 
 
 def test_retrieval_ledger_detects_rephrased_queries_without_new_evidence():

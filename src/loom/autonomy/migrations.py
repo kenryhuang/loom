@@ -52,6 +52,7 @@ def migrate(db):
     for statement in statements:
         db.execute(statement)
     db.execute("CREATE INDEX IF NOT EXISTS memory_annotations_source ON memory_annotations(json_extract(body,'$.source.source_digest'))")
+    db.execute("CREATE INDEX IF NOT EXISTS agent_memory_uses_by_run ON agent_memory_uses(agent_id,run_id)")
     db.execute("CREATE INDEX IF NOT EXISTS agent_budget_window ON agent_budget_calls(agent_id,window)")
     db.execute("CREATE INDEX IF NOT EXISTS agent_outbox_pending ON agent_outbox(agent_id,kind,state)")
     db.execute("INSERT OR IGNORE INTO autonomy_migrations VALUES(1)")

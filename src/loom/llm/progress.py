@@ -10,11 +10,27 @@ RETRIEVAL = {"knowledge_search", "knowledge_read", "knowledge_list", "read_artif
 
 
 def record(cp, name, arguments, observation):
-    if name not in RETRIEVAL:
+    if name not in RETRIEVAL and name != "read_file":
         return
     ledger = cp.setdefault("progress", {"reads": 0, "stale": 0, "seen": [], "evidence": [], "queries": []})
     value = thaw_json(observation.value)
     if not isinstance(value, dict):
+        return
+    if name == "read_file":
+        # Keep a bounded index across compaction. Never copy file contents to
+        # the fallback report or treat ordinary rereads as failed web searches.
+        path = value.get("path") or arguments.get("path")
+        if not isinstance(path, str) or not isinstance(value.get("content"), str):
+            return
+        ledger["reads"] += 1
+        source = path[:250]
+        reads = ledger.setdefault("file_reads", {})
+        reads[source] = reads.pop(source, 0) + 1
+        if len(reads) > 40:
+            del reads[next(iter(reads))]
+        entry = {"source": source, "text": f"read_file × {reads[source]}"}
+        others = [item for item in ledger["evidence"] if item["source"] != source]
+        ledger["evidence"] = [*others[-39:], entry]
         return
     ledger["reads"] += 1
     query = arguments.get("query") or arguments.get("url") or arguments.get("document_id") or arguments.get("digest") or name
@@ -46,10 +62,15 @@ def token_budget_status(used, limit, last_call_tokens=0):
             "reserve_tokens": limit - threshold, "wrap_up_at": threshold}
 
 
+def model_calls_reserved(used, limit):
+    """Reserve the last call for synthesis, allowing one call even at limit 1."""
+    return used >= max(1, limit - 1)
+
+
 def stop_signal(cp, limits):
     """Return display text and a host recovery code from the same budget check."""
-    if cp["llm_calls"] >= max(1, limits["max_llm_calls"] - 1):
-        return "Model call budget is nearly exhausted", None
+    if model_calls_reserved(cp["llm_calls"], limits["max_llm_calls"]):
+        return "Model call budget is nearly exhausted", "MODEL_CALL_BUDGET_EXCEEDED"
     used = cp["usage"].total_tokens
     budget = token_budget_status(used, limits["max_tokens"], cp.get("last_call_tokens", 0))
     if used and budget['wrap_up_at'] is not None and used >= budget["wrap_up_at"]:
@@ -74,11 +95,18 @@ def stop_reason(cp, limits):
 
 def guidance(cp, limits):
     ledger = cp.get("progress", {})
+    repeated = sum(n - 1 for n in ledger.get("file_reads", {}).values())
+    reread_advice = (
+        f"Repeated file reads: {repeated}. Reuse the recorded results. Only revisit a file for a specific missing "
+        "fact or changed content. For an investigation, report supported findings with paths and identify unknowns.\n"
+        if repeated else ""
+    )
     return (
         "Execution progress (retained across context compaction): "
         f"{cp['llm_calls']}/{limits['max_llm_calls']} model calls; {cp['usage'].total_tokens}/{limits['max_tokens']} tokens; "
         f"{round(cp.get('active_seconds', 0))}/{limits['max_duration_seconds']} active seconds. "
         f"{ledger.get('reads', 0)} retrieval calls; {ledger.get('stale', 0)} consecutive calls without new readable evidence.\n"
+        f"{reread_advice}"
         "Before another tool call, identify the specific unanswered requirement it will resolve. "
         "If existing evidence supports the requested answer, synthesize and finish now using the available completion tool. "
         "Do not exhaust a book, search every related topic, or reread sources merely because more material exists. "

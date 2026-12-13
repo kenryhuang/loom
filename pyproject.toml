@@ -18,6 +18,7 @@ loom = "loom.cli:main"
 browser = ["playwright>=1.51,<2"]
 external-tools = ["mcp>=1.30,<2", "jsonschema>=4.23,<5"]
 knowledge-graph = ["lightrag-hku==1.5.7", "beautifulsoup4>=4.12,<5"]
+memory-vectors = ["numpy>=2,<3"]
 test = ["pytest>=8", "pytest-asyncio>=0.23"]
 tui = ["textual>=1.0", "rich>=13.0"]
 

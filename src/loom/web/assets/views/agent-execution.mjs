@@ -97,10 +97,11 @@ export function renderExecution(root,d,view) {
     appendSkip(state,d,w,view);
     if(live)state.append(element('span','muted small',`${live.steps || 0} steps · ${Math.floor(live.active_seconds || 0)}s`));
     const issues=blockers.filter(b=>b.scope_id===w.id || b.scope_id===w.goal_id);
-    const reason=w.state==='succeeded'?'Acceptance passed':(w.recovery?.exhausted || w.blocker?.code==='RECOVERY_EXHAUSTED'?'Suspended; waiting for manual recovery':w.blocked_reason) || issues[0]?.reason;
+    const callLimit=w.blocker?.code==='MODEL_CALL_BUDGET_EXCEEDED';
+    const reason=w.state==='succeeded'?'Acceptance passed':callLimit?w.blocker.message:(w.recovery?.exhausted || w.blocker?.code==='RECOVERY_EXHAUSTED'?'Suspended; waiting for manual recovery':w.blocked_reason) || issues[0]?.reason;
     if(reason && !['running','dispatched'].includes(w.state))result.append(compact(reason,w.state==='succeeded'?'muted':''));
     const detail=roadmapDisclosure(view,result,d,`execution:${w.id}`,'Details');
-    if(d.state==='enabled' && ['blocked','failed'].includes(w.state))refs.append(button('Re-evaluate recovery',()=>view.act(()=>{
+    if(!callLimit && d.state==='enabled' && ['blocked','failed'].includes(w.state))refs.append(button('Re-evaluate recovery',()=>view.act(()=>{
       const {agent,work}=resolveWorkAction(view,d.id,w.id);
       if(agent.state!=='enabled' || !['blocked','failed'].includes(work.state))throw new Error('The task no longer needs recovery. Check its current status.');
       return view.api.post(agent.id,'commands',{

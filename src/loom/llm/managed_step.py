@@ -549,7 +549,7 @@ class ManagedStep:
             if cp["phase"] == "before_llm":
                 if self.assembly and (self.assembly.memory or self.assembly.skills):
                     # Refresh only at a new request boundary, never while replaying saved tool decisions.
-                    cp["context"] = await self.assembly.prepare_memory(cp["context"], runtime)
+                    cp["context"] = await self.assembly.prepare_memory(cp["context"], runtime, observations=cp["observations"])
                     self.assembly.context = cp["context"]
                     cp["messages"][0] = self.assembly.context_manager.project(cp["context"])[0]
                     cp["messages"] = [m for m in cp["messages"] if m.name not in {"deep_eval_memory", "task_skills", "agent_context"}]

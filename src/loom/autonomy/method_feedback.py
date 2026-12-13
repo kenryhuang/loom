@@ -23,7 +23,7 @@ def reconcile(store, aid):
             )
             fingerprint = digest(
                 [
-                    work["outcome"],
+                    "memory_version_refs_v2", work["outcome"],
                     [u for u in uses if u["run_id"] in work["run_ids"]],
                     skill_uses,
                     [c["id"] for c in contexts if c.get("run_id") in work["run_ids"]],
@@ -57,13 +57,37 @@ def reconcile(store, aid):
                         offered[("method", m["id"])] = m
                     for m in snapshot.get("memory", {}).get("records", []):
                         source = m.get("source", {})
-                        offered[("memory", source.get("record_id", m.get("id", "")))] = m
+                        identifier = source.get("version_id") or digest([source.get("evaluation_id"), source.get("record_id")])
+                        offered[("memory", identifier)] = m
+                for usage in uses:
+                    if usage["run_id"] == rid and usage.get("kind") == "exposed":
+                        for source in usage["sources"]:
+                            offered.setdefault(("memory", source["version_id"]), dict(source=source))
+                legacy = {}
                 for (kind, identifier), ref in offered.items():
-                    selected = [
-                        u
-                        for u in run_uses
-                        if u["run_id"] == rid and u.get("references", {}).get("method_version_id" if kind in {"method", "skill"} else "record_id") == identifier
-                    ]
+                    if kind == "memory":
+                        source = ref["source"]
+                        key = (source.get("evaluation_id"),source.get("record_id"))
+                        legacy.setdefault(key, set()).add(identifier)
+                db.execute("DELETE FROM agent_method_feedback WHERE agent_id=? AND json_extract(body,'$.run_id')=? "
+                           "AND json_extract(body,'$.kind')='memory'", (aid,rid))
+                for (kind, identifier), ref in offered.items():
+                    selected = []
+                    for usage in run_uses:
+                        references = usage.get("references", {})
+                        if usage["run_id"] != rid or not references:
+                            continue
+                        if kind != "memory":
+                            matches = references.get("method_version_id") == identifier
+                        elif references.get("version_id"):
+                            matches = (references["version_id"] == identifier and
+                                       references.get("memory_id") == ref["source"].get("memory_id"))
+                        else:
+                            key = (references.get("evaluation_id"), references.get("record_id"))
+                            matches = legacy.get(key) == {identifier} and (
+                                not references.get("content_digest") or references["content_digest"] == ref["source"].get("content_digest"))
+                        if matches:
+                            selected.append(usage)
                     adopted = [u for u in selected if u["references"].get("disposition", "adopted") == "adopted"]
                     state = "unknown" if not selected else "not_adopted" if not adopted else "failed" if work["state"] == "failed" else "used"
                     tokens = db.execute("SELECT SUM(actual),SUM(actual IS NULL) FROM agent_budget_calls WHERE work_package_id=?", (work["id"],)).fetchone()

@@ -2,8 +2,13 @@
 
 import json
 
+import pytest
+
+from loom.autonomy import plan_planner
 from loom.autonomy.planning import execution_facts
+from loom.core import ok
 from tests.autonomy.test_binding import prepare
+from tests.autonomy.test_planner import ReplyProvider, reply
 from tests.autonomy.test_unified_planning import proposal, unified  # noqa: F401
 
 
@@ -36,6 +41,39 @@ def test_execution_facts_change_when_terminal_outcome_lands(agent_service):
     with service.store.read() as db:
         after = execution_facts(facade.store, db, aid, work["objective_id"])
     assert before != after
+
+
+@pytest.mark.parametrize("case", ["singleton", "multiple", "empty", "unknown_ref"])
+def test_stage_review_array_requires_one_valid_decision(unified, monkeypatch, case):  # noqa: F811
+    service, facade, aid, _ = unified
+    facade.supervisor.scheduler.advance(aid, manual=True)
+    work, = facade.store.snapshot(aid)["work_packages"]
+    facade.supervisor.dispatcher.dispatch(aid, work["id"])
+    _complete_work(service, facade.snapshot(aid)["work_packages"][0]["session_id"], work)
+
+    decision = dict(action="review_stage", result="completed", reason="Baseline recorded", source_refs=[])
+    raw = {"singleton": [decision], "multiple": [decision, decision], "empty": [],
+           "unknown_ref": [dict(decision, source_refs=["delivery:unknown"])]}[case]
+    provider = ReplyProvider([reply(json.dumps(raw)), reply(json.dumps(decision))])
+    service.agent_plan_provider = None
+    service.config_path = "fixture.yaml"
+    monkeypatch.setattr(plan_planner, "load_task_config", lambda _: ok(None))
+    monkeypatch.setattr(plan_planner, "_create_provider", lambda *_a, **_k: ok(provider))
+    facade.supervisor.scheduler.advance(aid, manual=True)
+
+    assert len(provider.payloads) == (1 if case == "singleton" else 2)
+    if case == "unknown_ref":
+        assert "/source_refs" in provider.payloads[1]["repair"]["validation_error"]
+    snapshot = facade.store.snapshot(aid)
+    assert snapshot["stages"][0]["state"] == "completed"
+    assert snapshot["stage_reviews"][0]["decision"] == decision
+    if case == "singleton":
+        with facade.store.sessions.read() as db:
+            events = {json.loads(row[0])["type"]: json.loads(row[0])["payload"] for row in db.execute(
+                "SELECT body FROM agent_events WHERE agent_id=? ORDER BY seq", (aid,))}
+        assert events["plan.protocol.normalized"]["changes"][0]["rule"] == "unwrap_single_stage_decision"
+        ref = events["plan.protocol.proposed"]["proposal_ref"]
+        assert facade.store.read_artifact(aid, ref["sha256"]) == raw
 
 
 def test_closure_rejection_on_stale_evidence_supersedes_then_replans(unified, monkeypatch):  # noqa: F811

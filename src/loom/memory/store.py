@@ -63,15 +63,16 @@ def source_errors(method):
 
 
 class MemoryStore:
-    def __init__(self, database, *, workspace=None, session_id=""):
+    def __init__(self, database, *, workspace=None, session_id="", environment=None):
         self.database = Path(database).expanduser().resolve()
         self.workspace = canonical_path(workspace)
         self.session_id = session_id
+        self.environment = environment
 
     def query_service(self):
         from loom.memory.query import MemoryQueryService
 
-        return MemoryQueryService(self.database, workspace=self.workspace, session_id=self.session_id)
+        return MemoryQueryService(self.database, workspace=self.workspace, session_id=self.session_id, environment=self.environment)
 
     def epoch(self):
         try:
@@ -80,12 +81,12 @@ class MemoryStore:
             return None  # Retrieval reports the source error.
 
     @source_errors
-    def search(self, query, *, limit=6):
+    def search(self, query, *, limit=6, purpose="manual"):
         if not isinstance(query, str) or not query.strip() or len(query) > 20000:
             raise MemoryError("memory.query_invalid", "Memory query must contain 1–20000 characters")
         if type(limit) is not int or not 1 <= limit <= 6:
             raise MemoryError("memory.query_invalid", "Memory limit must be between 1 and 6")
-        return self.query_service().search(query, limit=limit)
+        return self.query_service().search(query, limit=limit, purpose=purpose)
 
     @source_errors
     def browse(self, *, query='', kind='', review='', offset=0, limit=20, cursor=None, lifecycle='current'):

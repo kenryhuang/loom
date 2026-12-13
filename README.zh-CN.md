@@ -18,6 +18,8 @@ Loom 是一个运行在本地的 AI Agent 任务执行框架，用于编程、�
 
 ## 快速开始
 
+如需在执行与自主规划中复用历史经验，可按 [Learning Memory 运行指南](docs/design/learning-memory-operations.zh-CN.md) 启用分字段全文检索、可选本地向量和故障恢复。
+
 需要 Python 3.11+、`uv`，以及可用的 OpenAI 兼容模型 API。下面的 `uv` 命令都在 Loom 仓库目录执行。
 
 ### 1. 安装

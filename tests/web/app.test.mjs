@@ -4,6 +4,47 @@ import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { JSDOM } from "jsdom";
+import { SessionProjection } from "../../src/loom/web/assets/state.mjs";
+import { builtinPanels } from "../../src/loom/web/assets/views/panels.mjs";
+
+test("paused Agent session can change only its model call limit before resuming", async () => {
+  const dom = new JSDOM();
+  const previous = globalThis.document;
+  globalThis.document = dom.window.document;
+  try {
+    const commands = [];
+    const panel = builtinPanels().factories.get("budget")({
+      command: (...args) => commands.push(args),
+      error: assert.fail,
+    });
+    const projection = new SessionProjection({
+      session_id: "s", event_cursor: 0, autonomy: {},
+      task: {state: "running", limits: {max_tokens: null, max_llm_calls: 200}},
+    });
+    const input = panel.element.querySelector('[aria-label="Maximum model calls"]');
+    panel.update(projection.snapshot);
+    assert.ok(input.form.hidden);
+    const emit = (type, payload) => {
+      projection.apply({session_id: "s", seq: projection.cursor + 1, type, payload});
+      panel.update(projection.snapshot);
+    };
+    emit("run.state.changed", {state: "suspended", llm_calls: 200});
+    emit("task.state.changed", {state: "paused"});
+    assert.ok(!input.form.hidden);
+    assert.ok(panel.element.querySelector('[aria-label="Token budget"]').form.hidden);
+    assert.equal(input.min, "202");
+    input.value = "220";
+    input.form.requestSubmit();
+    await Promise.resolve();
+    assert.deepEqual(commands, [["set_model_call_budget", {max_llm_calls: 220}]]);
+    emit("task.budget.changed", {max_llm_calls: 220});
+    assert.match(panel.element.textContent, /200 \/ 220/);
+    assert.doesNotMatch(panel.element.textContent, /Set at least/);
+  } finally {
+    globalThis.document = previous;
+    dom.window.close();
+  }
+});
 
 async function until(predicate, timeout = 30000) {
   const deadline = Date.now() + timeout;

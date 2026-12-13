@@ -614,8 +614,16 @@ class AutonomyService:
                 result = memory.browse(query=query.get("query", [""])[0], kind=query.get("kind", [""])[0],
                                        review=query.get("review", [""])[0], offset=offset, limit=limit,
                                        cursor=query.get('cursor', [None])[0], lifecycle=query.get('lifecycle', ['current'])[0])
+                from loom.memory.admin import status
+
+                result["retrieval"] = status(memory.database, memory.query_service().ns, result["epoch"])
                 # Review commands use this Agent's revision even when workspace annotations are shared.
                 with self.store.sessions.read() as db:
+                    if result["retrieval"]["mode"] != "legacy":
+                        result["retrieval"]["agent_events"] = dict(db.execute(
+                            "SELECT json_extract(body,'$.kind'),COUNT(*) FROM agent_memory_uses WHERE agent_id=? GROUP BY 1",
+                            (aid,),
+                        ))
                     for record in result["records"]:
                         source = record["source"]
                         source["annotation_revision"] = db.execute(

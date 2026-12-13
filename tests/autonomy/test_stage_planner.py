@@ -348,6 +348,19 @@ def test_fit_payload_retains_latest_final_report_with_its_conclusion():
     assert _size(fitted) <= INPUT_SOFT_LIMIT
 
 
+def test_repeated_trimming_keeps_latest_report_and_discovery_deliveries_in_order():
+    rows = _deliveries(12, blob="x" * 30000)
+    for row in rows:
+        row["final_report"] = dict(text=row["id"])
+    rows.extend(dict(id=f"source:{i}", kind="source_status", passed=False) for i in range(4))
+    stage = dict(id="s", goal_ids=["goal_4", "goal_11"], acceptance_criteria=[])
+    for current in (stage, None):
+        fitted = fit_payload(_payload(rows, stage=current), limit=100000)
+        deliveries = [r["goal_id"] for r in fitted["evidence"] if r["kind"] == "delivery"]
+        assert deliveries == (stage["goal_ids"] if current else ["goal_11"])
+        assert len(fitted["evidence"]) == 4
+
+
 def test_fit_payload_pins_cited_evidence_and_refreshes_acceptance_support():
     definitions = criteria("stage", ["Tests pass"])
     cited = dict(id="delivery:work_old", kind="delivery", goal_id="goal", passed=True,

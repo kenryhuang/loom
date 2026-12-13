@@ -1,6 +1,7 @@
 """TaskAssembly adapter: bounded prompt references and scoped read-only tools."""
 
 import asyncio
+import sys
 from dataclasses import replace
 
 from loom.core import Observation, ToolRef, err, make_loom_error, new_trace_id, now_iso, ok, thaw_json
@@ -42,7 +43,7 @@ def compact_memory(value):
 
 class RuntimeMemory:
     def __init__(self, database, *, workspace=None, session_id="", allowed_tools=None):
-        self.store = MemoryStore(database, workspace=workspace, session_id=session_id)
+        self.store = MemoryStore(database, workspace=workspace, session_id=session_id, environment={"platform": sys.platform})
         self.allowed = TOOL_IDS if allowed_tools is None else TOOL_IDS & set(allowed_tools)
         self.query = None
         self.summary = None
@@ -85,7 +86,7 @@ class RuntimeMemory:
             handlers[ref.id] = invoke
         return handlers
 
-    async def attach(self, context, runtime):
+    async def attach(self, context, runtime, *, hint=""):
         # Short continuation replies (e.g. "continue") retain the interrupted goal's retrieval context.
         prior = (context.metadata or {}).get('prior_requests', ())
         query = "\n".join([context.goal.objective, *list(prior)[-2:]])[:20000]
@@ -104,14 +105,17 @@ class RuntimeMemory:
             if supplied.get('records') or supplied.get('conflicts'):
                 metadata['retrieved_memory'] = supplied
             return replace(context, metadata=metadata)
+        if hint:
+            query = (hint + "\n" + query)[:20000]
         epoch = await asyncio.to_thread(self.store.epoch)
         if self.query != query or self.epoch != epoch:
             self.query = query
             self.epoch = epoch
             try:
-                self.summary = await asyncio.to_thread(self.store.search, query)
+                self.summary = await asyncio.to_thread(self.store.search, query, purpose="recover" if hint else "execute")
                 self.available = self.summary['available_records'] > 0
-                event = dict(type="memory.retrieved", query=query, sources=[r['source'] for r in self.summary['records']],
+                event = dict(type="memory.retrieved", purpose="recover" if hint else "execute",
+                             packet_id=self.summary.get("packet_id"), sources=[r['source'] for r in self.summary['records']],
                              truncated=self.summary['truncated'], issues=self.summary['issues'])
             except MemoryError as exc:
                 self.summary = None

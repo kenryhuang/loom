@@ -92,18 +92,23 @@ SCHEMA = obj(
 
 
 def normalize_stage_decision(value):
-    """Recover a misplaced roadmap before validating the complete decision."""
+    """Remove unambiguous wrappers before validating the complete decision."""
+    changes = []
+    if isinstance(value, list) and len(value) == 1 and isinstance(value[0], dict):
+        value = value[0]
+        changes.append(dict(path="/", rule="unwrap_single_stage_decision"))
     if not isinstance(value, dict) or value.get("action") != "propose_stage":
-        return value, []
+        return value, changes
     stage = value.get("stage")
     if not isinstance(stage, dict) or "future" not in stage:
-        return value, []
+        return value, changes
     if "future" in value and value["future"] != stage["future"]:
         raise ProtocolError("conflicting_future", [dict(path="/stage/future", message=(
             "The two future lists differ. Return one roadmap in /future alongside /stage."))])
     stage = stage.copy()
     future = stage.pop("future")
-    return {**value, "stage": stage, "future": future}, [dict(path="/stage/future", change="Moved to /future")]
+    changes.append(dict(path="/stage/future", change="Moved to /future"))
+    return {**value, "stage": stage, "future": future}, changes
 
 
 def validate_dependencies(key, dependencies, seen, path):
@@ -169,10 +174,19 @@ def _trim_evidence(keep):
         latest_report = next((row for row in reversed(rows) if row.get("final_report")), None)
         if latest_report:
             cited.add(latest_report["id"])
-        pinned = [row for row in rows if isinstance(row, dict) and row.get("id") in cited]
-        rest = [row for row in rows if not (isinstance(row, dict) and row.get("id") in cited)]
-        remaining = max(0, keep - len(pinned))
-        payload["evidence"] = pinned + (rest[-remaining:] if remaining else [])
+        # Discovery can require delivery evidence even with no acceptance criteria.
+        goals = set((payload.get("stage") or {}).get("goal_ids", []))
+        cited.update(row["id"] for row in rows if row.get("kind") == "delivery"
+                     and row.get("passed") and row.get("goal_id") in goals)
+        # Keep chronological order so a second trim finds the same latest report.
+        discard = len(rows) - keep
+        retained = []
+        for row in rows:
+            if discard and row["id"] not in cited:
+                discard -= 1
+            else:
+                retained.append(row)
+        payload["evidence"] = retained
         payload["acceptance_support"] = acceptance_support(payload)  # Recompute so refs never point at dropped rows.
     return shrink
 

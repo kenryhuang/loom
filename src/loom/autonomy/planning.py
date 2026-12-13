@@ -268,9 +268,15 @@ class ObjectiveCoordinator:
             # Validate against all historical contracts, with the same citation set the model sees.
             validation_context = {**payload, "existing_goals": goals, "history": history}
             payload = model_context(payload)
-            with store.sessions.transaction() as db:
-                run["input_snapshot_ref"] = store.artifact(db, aid, payload, "plan_input")
-                store.put(db, "agent_runs", run)
+            from loom.autonomy.plan_memory import attach, record_refs, revalidate
+
+            attach(store, agent, run, payload, skip=state.get("skip_memory_key") == key)
+            if "memory_context" in payload:
+                validation_context["memory_context"] = payload["memory_context"]
+            if not run.get("decision"):
+                with store.sessions.transaction() as db:
+                    run["input_snapshot_ref"] = store.artifact(db, aid, payload, "plan_input")
+                    store.put(db, "agent_runs", run)
 
             def checkpoint(value):
                 with store.sessions.transaction() as db:
@@ -298,7 +304,10 @@ class ObjectiveCoordinator:
                                        execution_facts(store, db, aid, oid), trigger) == key)
                 saved = store.get(db, "agent_runs", rid, aid)
                 if valid:
+                    revalidate(db, store, latest, decision)
+                    current.pop("skip_memory_key", None)
                     self.commit(db, latest, current, objective, decision, compiled, rid)
+                    record_refs(db, latest, payload, decision, rid)
                     if payload["trigger"] and (compiled or decision["action"] == "wait"):
                         current["last_trigger"] = payload["trigger"]["key"]
                     published_stage = store.get(db, "agent_stages", current["stage_id"], aid) if current.get("stage_id") else None
@@ -332,10 +341,14 @@ class ObjectiveCoordinator:
                     latest["planner_lease"] = None
                 saved = store.get(db, "agent_runs", rid, aid)
                 saved.update(state="superseded", reason=str(exc))
+                from loom.autonomy.plan_memory import StalePlanMemory
+
                 # The revision bump gives the retry a fresh run identity: the
                 # superseded row never blocks re-planning the same objective.
                 current = planning_state(store, db, latest, objective)
                 current.update(revision=current["revision"] + 1)
+                if isinstance(exc, StalePlanMemory):
+                    current["skip_memory_key"] = key
                 store.put(db, "agent_objective_planning", current)
                 store.put(db, "agents", latest)
                 store.put(db, "agent_runs", saved)

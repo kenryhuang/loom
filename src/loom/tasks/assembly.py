@@ -679,11 +679,16 @@ class TaskAssembly:
             )
             emitted.unwrap()
 
-    async def prepare_memory(self, context, runtime):
+    async def prepare_memory(self, context, runtime, *, observations=()):
+        from loom.memory.lexical import policy
+        from loom.memory.recovery import recovery_hint
+
+        retrieval = policy(self.memory.store.database) if self.memory else None
+        hint = recovery_hint(observations) if retrieval and retrieval.recovery_enabled and retrieval.mode != "shadow" else ""
         if self.agent_context:
-            context = await self.agent_context.attach(context, runtime)
+            context = await self.agent_context.attach(context, runtime, hint=hint)
         if self.memory:
-            context = await self.memory.attach(context, runtime)
+            context = await self.memory.attach(context, runtime, hint=hint)
         if self.skills:
             context = await self.skills.attach(context, runtime)
         self.workflow.configure_normal_tool_refs(self.context_tools())

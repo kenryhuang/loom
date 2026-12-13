@@ -121,7 +121,8 @@ export class SessionProjection {
         reason: data.reason,
       };
     } else if (kind === "run.state.changed")
-      state.run = { ...state.run, state: data.state, reason: data.reason };
+      state.run = { ...state.run, state: data.state, reason: data.reason, stop_code: data.code,
+        llm_calls: data.llm_calls ?? state.run?.llm_calls };
     else if (kind === "run.failed") {
       state.run = { ...state.run, failure: structuredClone(data) };
       state.task.state = "failed";

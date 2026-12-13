@@ -169,6 +169,14 @@ export class AgentLearningView {
       this.results.replaceChildren(); this.pagination.replaceChildren();
       const records = answer.records || [];
       this.libraryStatus.textContent = `${number(answer.total ?? records.length)} total${answer.truncated ? ' · showing only the most recent records' : ''}${answer.issues?.length ? ' · some sources unavailable' : ''}`;
+      const retrieval = answer.retrieval;
+      if (retrieval && retrieval.mode !== 'legacy') {
+        const index = retrieval.ready ? (retrieval.vectors ? 'full text + vectors' : 'full text') : 'index pending';
+        const active = retrieval.mode === 'shadow' ? 'legacy with shadow comparison' : retrieval.ready ? index : 'legacy fallback';
+        const counts = retrieval.agent_events || {};
+        this.libraryStatus.textContent += ` · Runtime uses ${active} · ${index} at revision ${retrieval.indexed_epoch ?? '–'}/${retrieval.epoch}`
+          + ` · Agent history includes ${number(counts.exposed ?? 0)} requests with memory, ${number(counts.model_reported_use ?? 0)} usage reports and ${number(counts.planner_reference ?? 0)} planning references`;
+      }
       for (const memory of records) this.results.append(this.memoryCard(memory));
       if (!records.length) this.results.append(element('p','empty-state','No learned content matches the current filters.'));
       if (this.state.offset > 0) this.pagination.append(button('Previous page',()=>{this.state.offset = Math.max(0,this.state.offset-20);this.state.cursor=this.state.cursorHistory?.pop() || null;this.loadLibrary();}));

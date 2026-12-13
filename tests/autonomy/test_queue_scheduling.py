@@ -95,6 +95,36 @@ def paused_work(agent_service, reason="Active time budget exceeded", control=Non
     return service, facade, aid, work, sid
 
 
+@pytest.mark.parametrize("code", [None, "MODEL_CALL_BUDGET_EXCEEDED"])
+def test_call_limit_requires_headroom_before_recovery(agent_service, code):
+    from loom.runtime.checkpoints import encode
+
+    service, facade, aid, work, sid = paused_work(agent_service, "Partial result", stop_code=code)
+
+    def at_limit(state, emit, db):
+        state["run"]["counters"] = encode(dict(llm_calls=200))
+        state["task"]["limits"]["max_llm_calls"] = 200
+
+    service.store.update(sid, at_limit)
+    for limit in (200, 201):
+        service.submit(sid, dict(command_id=f"set-{limit}", type="set_model_call_budget", payload=dict(max_llm_calls=limit)))
+        facade.supervisor.scheduler.advance(aid, manual=True)
+        saved = facade.snapshot(aid)["work_packages"][0]
+        assert not saved.get("recovery")
+        assert saved["blocker"]["code"] == "MODEL_CALL_BUDGET_EXCEEDED"
+        assert saved["blocker"]["recovery"] == "adjust_budget"
+        assert saved["blocker"]["details"] == dict(used=200, limit=limit, minimum=202)
+        with pytest.raises(ServiceError, match="at least 202"):
+            service.submit(sid, dict(command_id="manual", type="resume", payload={}))
+        assert service.snapshot(sid)["task"]["state"] == "paused"
+    service.submit(sid, dict(command_id="set-220", type="set_model_call_budget", payload=dict(max_llm_calls=220)))
+    service.submit(sid, dict(command_id="manual", type="resume", payload={}))
+    snapshot = service.snapshot(sid)
+    assert snapshot["run"]["id"] == "r1" and snapshot["run"]["llm_calls"] == 200
+    assert snapshot["task"]["state"] == "queued"
+    assert not facade.snapshot(aid)["work_packages"][0].get("blocker")
+
+
 def test_historical_task_token_stop_resumes_under_shared_daily_budget_once(agent_service):
     service, facade, aid, work, sid = paused_work(agent_service, stop_code="TOKEN_BUDGET_EXCEEDED")
     with service.store.transaction() as db:

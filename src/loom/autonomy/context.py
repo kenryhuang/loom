@@ -1,6 +1,7 @@
 """Versioned role guidance and scoped references at legal request boundaries."""
 
 import json
+import sys
 from dataclasses import replace
 
 from loom.autonomy.store import digest
@@ -57,7 +58,7 @@ def _goal_summary(goal):
     return result
 
 
-def build_snapshot(store, aid, *, goal=None, binding=None, session_id="", run_id="", purpose="execution"):
+def build_snapshot(store, aid, *, goal=None, binding=None, session_id="", run_id="", purpose="execution", hint=""):
     with store.sessions.transaction() as db:
         agent = store.get(db, "agents", aid)
         role = agent["role"]
@@ -114,7 +115,16 @@ def build_snapshot(store, aid, *, goal=None, binding=None, session_id="", run_id
     memory = {"records": [], "issues": []}
     if pinned["working_directory"] or session_id:
         try:
-            memory = MemoryStore(store.sessions.path, workspace=pinned["working_directory"], session_id=session_id).search(query[:20000])
+            from loom.memory.lexical import policy
+            from loom.memory.recovery import checked_hint
+
+            config = policy(store.sessions.path)
+            hint = checked_hint(hint) if config.recovery_enabled and config.mode != "shadow" else ""
+            if hint:
+                query = hint + "\n" + query
+            reader = MemoryStore(store.sessions.path, workspace=pinned["working_directory"], session_id=session_id,
+                                 environment={"platform": sys.platform})
+            memory = reader.search(query[:20000], purpose="recover" if hint else "execute")
         except MemoryError as exc:
             memory["issues"].append({"message": str(exc), "code": exc.code})
     from loom.memory.runtime import compact_memory
@@ -154,6 +164,13 @@ def build_snapshot(store, aid, *, goal=None, binding=None, session_id="", run_id
         prior_deliveries=recent_work,
         pending_learning_cycle_ids=[c["id"] for c in cycles if c["state"] not in {"completed", "cancelled", "failed", "incomplete"}],
     )
+    # Drop historical references before allowing them to displace explicit obligations.
+    if memory.get("records"):
+        from loom.memory.query import packet
+
+        while memory["records"] and len(json.dumps(snapshot, ensure_ascii=False)) > CONTEXT_MAX_CHARS:
+            memory = packet({**memory, "records": memory["records"][:-1], "truncated": True})
+            snapshot["memory"] = memory
     # Never silently truncate explicit obligations. Excess guidance must be narrowed by the user.
     if len(json.dumps(snapshot, ensure_ascii=False)) > CONTEXT_MAX_CHARS:
         from loom.service.contracts import ServiceError
@@ -243,8 +260,8 @@ class RuntimeAgentContext:
 
         return {"agent_record_use": record}
 
-    async def attach(self, context, runtime):
-        snapshot = self.execution.rpc("agent_context", {})
+    async def attach(self, context, runtime, *, hint=""):
+        snapshot = self.execution.rpc("agent_context", {"recovery_hint": hint} if hint else {})
         if snapshot["id"] != self.last_id:
             self.last_id = snapshot["id"]
             await runtime.trace_sink.emit(
@@ -287,6 +304,10 @@ def record_use(store, binding, run_id, payload):
             row = db.execute("SELECT body FROM operations WHERE id=? AND session_id=?", (f"{run_id}:{identifier}", link[0])).fetchone()
             if not row or json.loads(row[0])["status"] not in {"completed", "reconciled"}:
                 raise ServiceError("Use real completed calls from this run")
+        if not payload.get("method_version_id"):
+            from loom.memory.feedback import resolve
+
+            payload = resolve(db, aid, run_id, payload)
     if not payload.get("method_version_id"):
         memory = MemoryStore(store.sessions.path, workspace=agent["role"]["working_directory"], session_id=link[0])
         if payload.get('memory_id'):

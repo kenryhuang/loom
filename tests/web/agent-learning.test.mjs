@@ -219,3 +219,16 @@ test('Canonical memory loads history only on expansion and reviews a pinned vers
     assert.equal(review.operation,'CONFIRM');assert.equal(review.payload.version_id,'mv:1');assert.equal(review.payload.expected_revision,4);
   } finally {env.close();}
 });
+
+test('Learning distinguishes shadow retrieval from active results and usage reports', async()=>{
+  const retrieval = {mode:'shadow',ready:true,vectors:true,indexed_epoch:22,epoch:22,
+    agent_events:{exposed:6,model_reported_use:2,planner_reference:1}};
+  const env=setup(fixture(),async path=>path.includes('/memory/library')?{records:[],total:0,retrieval}:undefined);
+  try {
+    await env.open();
+    const text=env.view.root.textContent;
+    assert.match(text,/legacy with shadow comparison/);
+    assert.match(text,/vectors at revision 22\/22/);
+    assert.match(text,/6 requests with memory, 2 usage reports/);
+  } finally { env.close(); }
+});

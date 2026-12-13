@@ -2,6 +2,7 @@
 
 import base64
 import json
+from contextlib import suppress
 
 from loom.memory.repository import Repository, digest, namespace_id, now, timestamp
 from loom.memory.schema import exists
@@ -82,7 +83,14 @@ class MemoryQueryService:
                 (t.valid_from<=? OR t.valid_to<=? OR t.revalidate_after<=?)""",
                 (self.ns, at, at, at),
             ).fetchone()[0]
-            return digest([state["epoch"], state["mode"], boundary, passed, self.environment])
+            from loom.memory.lexical import location, policy
+
+            config = policy(self.repo.path)
+            stamp = None
+            if config.mode != "legacy":
+                with suppress(OSError):
+                    stamp = location(self.repo.path, self.ns).stat().st_mtime_ns
+            return digest([state["epoch"], state["mode"], boundary, passed, self.environment, vars(config), stamp])
 
     def _filter(self, *, kind="", review="", query="", lifecycle="current", runtime=False, at=None, dependencies=True):
         at = timestamp(at) if at else now()
@@ -232,22 +240,37 @@ class MemoryQueryService:
                 storage="memory_v2",
             )
 
-    def search(self, query, *, limit=6):
-        where, args = self._filter(query=query, runtime=True)
+    def search(self, query, *, limit=6, purpose="manual", config=None, diagnostics=None):
+        from loom.memory.lexical import policy
+        from loom.memory.retrieval import LOG, lookup, rank, shadow
+
+        config = config or policy(self.repo.path)
+        channels = lookup(self, query, config) if config.mode in {"lexical", "hybrid"} else None
         with self.repo.connect() as db:
             state = self.state(db)
-            rows = db.execute(
-                "SELECT p.*,v.record,v.conditions,v.revision AS content_revision,i.latest_revision,"
-                "t.lifecycle,t.freshness,t.valid_from,t.valid_to,t.revalidate_after "
-                + JOIN
-                + " WHERE "
-                + where
-                + " ORDER BY p.pinned DESC,(p.review_state IN ('confirmed','corrected')) DESC,p.created_at DESC LIMIT 200",
-                args,
-            ).fetchall()
-            terms = tokens(query)
-            rows = sorted(rows, key=lambda r: (r["pinned"], r['review_state'] in {'confirmed', 'corrected'},
-                                              len(terms & tokens(r["title"])) * 2 + len(terms & tokens(r["summary"]))), reverse=True)
+            ranked = rank(db, self, state, channels, config, purpose) if channels else None
+            if ranked:
+                rows, trace = ranked
+            else:
+                where, args = self._filter(query=query, runtime=True)
+                rows = db.execute(
+                    "SELECT p.*,v.record,v.conditions,v.revision AS content_revision,i.latest_revision,"
+                    "t.lifecycle,t.freshness,t.valid_from,t.valid_to,t.revalidate_after "
+                    + JOIN
+                    + " WHERE "
+                    + where
+                    + " ORDER BY p.pinned DESC,(p.review_state IN ('confirmed','corrected')) DESC,p.created_at DESC LIMIT 200",
+                    args,
+                ).fetchall()
+                terms = tokens(query)
+                rows = sorted(rows, key=lambda r: (r["pinned"], r['review_state'] in {'confirmed', 'corrected'},
+                                                  len(terms & tokens(r["title"])) * 2 + len(terms & tokens(r["summary"]))), reverse=True)
+                trace = None
+                if config.mode in {"hybrid", "lexical"}:
+                    trace = dict(mode="legacy", fallback="index_not_ready", purpose=purpose)
+            if diagnostics is not None:
+                diagnostics.update(candidates=[r["version_id"] for r in rows if r["lifecycle"] == "active"][:50], trace=trace)
+            chars = 3000 if purpose in {"plan", "review"} else SUMMARY_CHARS
             selected, conflicts, seen = [], [], set()
             for row in rows:
                 if row["lifecycle"] == "disputed":
@@ -264,7 +287,7 @@ class MemoryQueryService:
                 if not available(db, row["version_id"]):
                     continue
                 item = self.row(row)
-                if len(selected) < limit and len(serialized([*selected, item])) <= SUMMARY_CHARS:
+                if len(selected) < limit and len(serialized([*selected, item])) <= chars:
                     selected.append(item)
             value = dict(
                 instruction=POLICY,
@@ -277,6 +300,11 @@ class MemoryQueryService:
                 epoch=state["epoch"] if state else 0,
                 storage="memory_v2",
             )
+            if trace:
+                LOG.debug("Memory ranking %s", trace)
+                value["retrieval"] = {k: v for k, v in trace.items() if k in {"mode", "purpose", "fallback", "policy"}}
+            if config.mode == "shadow":
+                shadow(self, query, config, purpose, limit, value)
             return packet(value)
 
     def detail(self, memory_id):

@@ -292,9 +292,10 @@ class QueueScheduler:
                 legacy = (work.get("slice") or {}).get("pause_command_id") == control.get("command_id") and bool(control.get("command_id"))
                 if control.get("command_id") and not legacy:
                     raise ServiceError("The Session is under a manual pause or stop; resume it manually - the scheduler never overrides human control", 409, code=Code.MANUAL_PAUSE)
-                from loom.service.failures import failure_details
+                from loom.service.failures import check_resume_call_budget, failure_details
                 from loom.tasks.recovery import assess
 
+                check_resume_call_budget(state)
                 recovery_report = assess(state, failure=failure_details(db, state))
                 if recovery_report and recovery_report['mode'] == 'manual':
                     if any(c['code'] == 'MODEL_OUTPUT_LIMIT' for c in recovery_report['causes']):

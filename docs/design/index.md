@@ -74,6 +74,8 @@
 - [deep-eval-reliability-design.zh-CN.md](deep-eval-reliability-design.zh-CN.md) — Deep Eval 可靠性重构设计
 - [deep-eval-memory.md](deep-eval-memory.md) — Deep eval Memory：独立经验提取阶段
 - [runtime-memory.md](runtime-memory.md) — Deep eval memory 在执行期的复用（检索、注入、审计）
+- [Learning Memory 混合检索与决策反馈](2026-12-12-learning-memory-retrieval.zh-CN.md) — 全文与向量召回、规划和执行接入、反馈评测与分阶段上线（提案）
+- [Learning Memory 运行指南](learning-memory-operations.zh-CN.md) — 配置、重建、离线评测与反馈发布
 - [2026-10-26-cross-task-skill-induction-design.zh-CN.md](2026-10-26-cross-task-skill-induction-design.zh-CN.md) — Deep eval 跨任务归纳 Skill 设计
 - [cross-task-skills.zh-CN.md](cross-task-skills.zh-CN.md) — 跨任务 Skill 实现与使用
 

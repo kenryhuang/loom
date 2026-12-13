@@ -1024,6 +1024,10 @@ knowledge-graph = [
     { name = "beautifulsoup4" },
     { name = "lightrag-hku" },
 ]
+memory-vectors = [
+    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
+    { name = "numpy", version = "2.5.3", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
+]
 test = [
     { name = "pytest" },
     { name = "pytest-asyncio" },
@@ -1051,13 +1055,14 @@ requires-dist = [
     { name = "jsonschema", marker = "extra == 'external-tools'", specifier = ">=4.23,<5" },
     { name = "lightrag-hku", marker = "extra == 'knowledge-graph'", specifier = "==1.5.7" },
     { name = "mcp", marker = "extra == 'external-tools'", specifier = ">=1.30,<2" },
+    { name = "numpy", marker = "extra == 'memory-vectors'", specifier = ">=2,<3" },
     { name = "playwright", marker = "extra == 'browser'", specifier = ">=1.51,<2" },
     { name = "pytest", marker = "extra == 'test'", specifier = ">=8" },
     { name = "pytest-asyncio", marker = "extra == 'test'", specifier = ">=0.23" },
     { name = "rich", marker = "extra == 'tui'", specifier = ">=13.0" },
     { name = "textual", marker = "extra == 'tui'", specifier = ">=1.0" },
 ]
-provides-extras = ["browser", "external-tools", "knowledge-graph", "test", "tui"]
+provides-extras = ["browser", "external-tools", "knowledge-graph", "memory-vectors", "test", "tui"]
 
 [package.metadata.requires-dev]
 dev = [

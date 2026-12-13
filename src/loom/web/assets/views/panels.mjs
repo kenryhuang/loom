@@ -94,7 +94,7 @@ export function builtinPanels() {
       };
     })
     .register("budget", (actions) => {
-      const root = panel("Token budget"),
+      const root = panel("Execution budgets"),
         text = element("div", "muted small"),
         form = element("form", "budget-form"),
         input = element("input"),
@@ -103,7 +103,30 @@ export function builtinPanels() {
       input.placeholder = "10M";
       input.inputMode = "decimal";
       form.append(input, button);
-      root.append(text, form);
+      const calls = element("div", "muted small"),
+        callForm = element("form", "budget-form"),
+        maximum = element("input"),
+        setCalls = element("button", "", "Set limit");
+      maximum.type = "number";
+      maximum.required = true;
+      maximum.setAttribute("aria-label", "Maximum model calls");
+      callForm.append(maximum, setCalls);
+      root.append(text, form, calls, callForm);
+      callForm.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        setCalls.disabled = true;
+        try {
+          const total = maximum.valueAsNumber;
+          if (!Number.isSafeInteger(total) || total < Number(maximum.min))
+            throw new Error(`Set a total of at least ${maximum.min} model calls.`);
+          await actions.command("set_model_call_budget", {max_llm_calls: total});
+          maximum.value = "";
+        } catch (error) {
+          actions.error(error);
+        } finally {
+          setCalls.disabled = false;
+        }
+      });
       form.addEventListener("submit", async (event) => {
         event.preventDefault();
         button.disabled = true;
@@ -123,8 +146,14 @@ export function builtinPanels() {
         update(state) {
           const budget = state.token_budget || {};
           const limit = budget.limit ?? state.task.limits.max_tokens;
-          text.textContent = `${(budget.used || 0).toLocaleString()} used / ${limit == null ? "Agent shared daily budget" : limit.toLocaleString() + " total"}`;
+          text.textContent = `${(budget.used || 0).toLocaleString()} tokens used / ${limit == null ? "Agent shared daily budget" : limit.toLocaleString() + " total"}`;
           form.hidden = Boolean(state.autonomy);
+          const used = state.run?.llm_calls, cap = state.task.limits.max_llm_calls;
+          calls.hidden = callForm.hidden = !cap || state.task.state !== "paused" || state.run?.state !== "suspended";
+          maximum.min = String(used == null ? cap + 2 : Math.max(cap, used + 2));
+          maximum.placeholder = "New total";
+          calls.textContent = used == null ? `Model call limit: ${cap}.` : `Model calls used: ${used} / ${cap}.` +
+            (used && cap < used + 2 ? ` Set at least ${used + 2} before resuming. One call is reserved for the final report.` : "");
         },
       };
     })

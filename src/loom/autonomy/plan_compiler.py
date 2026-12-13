@@ -61,6 +61,11 @@ def schema(envs, payload=None):
     if payload is not None:
         from loom.autonomy.plan_evidence import reference_schema
 
+        offered = [dict(memory_id=r["memory_id"], version_id=r["version_id"])
+                   for r in payload.get("memory_context", {}).get("records", [])]
+        if offered:
+            value["properties"]["memory_refs"] = {"type": "array", "uniqueItems": True, "maxItems": len(offered),
+                                                    "items": {"enum": offered}}
         value["properties"]["source_refs"] = reference_schema(payload)
         value["properties"]["checks"]["items"]["properties"]["source_refs"] = reference_schema(payload)
         requirements = planning_requirements(payload)['available']
@@ -107,6 +112,7 @@ def validate_proposal(value, payload, envs):
         error = errors[0]
         raise CompileError(error.message, "/" + "/".join(map(str, error.absolute_path)), code='PLAN_SCHEMA')
     legacy = deepcopy(value)
+    legacy.pop("memory_refs", None)
     if value["action"] == "propose_stage":
         legacy["stage"].pop("kind")
         for goal in legacy["stage"]["goals"]:
